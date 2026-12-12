@@ -1,0 +1,30 @@
+Python 3.13.5
+...............................................................          [100%]
+63 passed in 2.99s
+LOCAL FIXTURE: seeded confirmed synthetic salary, no real money
+{"environment": "LOCAL FIXTURE ONLY", "scheduled_runs": 1, "worker_actions": 3, "invariant_issues": []}
+{
+  "environment": "LOCAL FIXTURE ONLY",
+  "queue": {
+    "done": 3
+  },
+  "runs": [
+    {
+      "status": "partially_completed",
+      "trigger": "automatic",
+      "balances_minor": {
+        "salary:demo-user": 12000000,
+        "reserved:demo-user": 0,
+        "wallet:savings": 0
+      },
+      "allocation_statuses": [
+        "successful",
+        "successful",
+        "skipped_insufficient",
+        "successful"
+      ]
+    }
+  ],
+  "invariant_issues": []
+}
+{"environment": "LOCAL FIXTURE ONLY", "scheduled_runs": 0, "worker_actions": 0, "invariant_issues": []}

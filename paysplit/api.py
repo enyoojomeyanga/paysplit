@@ -1,0 +1,204 @@
+"""Local-only HTTP boundary. Static dev tokens are NOT assessment authentication."""
+import json
+import os
+import secrets
+import sqlite3
+from typing import Annotated, Literal
+from uuid import uuid4
+from fastapi import Depends, FastAPI, HTTPException, Path, Request, Query
+from fastapi.exceptions import RequestValidationError
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from .domain import DomainError, MAX_MINOR
+from .store import Store
+
+Identifier = Annotated[str, Path(pattern=r'^[A-Za-z0-9_-]{1,100}$')]
+Amount = Annotated[int, Field(strict=True, ge=1, le=MAX_MINOR)]
+class Body(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+class DestinationInput(Body):
+    kind: Literal['wallet','beneficiary']
+class RuleInput(Body):
+    method: Literal['fixed','percentage']
+    value: Amount
+    priority: Annotated[int, Field(strict=True, ge=1, le=10)]
+    active: bool = False
+    @model_validator(mode='after')
+    def check_percentage(self):
+        if self.method=='percentage' and self.value>10000:
+            raise ValueError('percentage must be 1–10000 basis points')
+        return self
+class RunInput(Body):
+    receipt_id: Annotated[str, Field(pattern=r'^[A-Za-z0-9_-]{1,100}$')]
+    revision: Annotated[str, Field(pattern=r'^[a-f0-9]{64}$')]
+class DestinationOut(BaseModel):
+    id: str
+    kind: Literal['wallet','beneficiary']
+class RuleOut(BaseModel):
+    id: str
+    destination_id: str
+    method: Literal['fixed','percentage']
+    value: int
+    priority: int
+    active: bool
+class ReceiptOut(BaseModel):
+    id: str
+    cycle: str
+    amount_minor: int
+class BalanceOut(BaseModel):
+    currency: Literal['NGN'] = 'NGN'
+    eligible: bool
+    balances_minor: dict[str,int]
+class RunSummary(BaseModel):
+    id: str
+    receipt_id: str
+    cycle: str
+    trigger: str
+    status: str
+class AllocationOut(BaseModel):
+    id: str
+    rule_id: str
+    destination_id: str
+    kind: str
+    method: str
+    priority: int
+    requested_minor: int
+    available_before_minor: int | None
+    status: str
+class RunOut(RunSummary):
+    allocations: list[AllocationOut]
+    balances_minor: dict[str,int]
+class PreviewRow(BaseModel):
+    rule_id: str
+    requested_minor: int
+    available_before_minor: int
+    allocated_minor: int
+    status: str
+class PreviewOut(BaseModel):
+    receipt_id: str
+    cycle: str
+    salary_minor: int
+    available_minor: int
+    remaining_minor: int
+    rows: list[PreviewRow]
+    revision: str
+
+bearer = HTTPBearer(auto_error=False)
+
+def create_app(store: Store, tokens: dict[str,str], *, webhook=None, admin_tokens=None) -> FastAPI:
+    if not tokens or any(not isinstance(t,str) or len(t)<32 or not t.isascii() or any(ch.isspace() for ch in t) or not isinstance(u,str) for t,u in tokens.items()):
+        raise ValueError('Local token mapping required; tokens must be at least 32 ASCII characters')
+    tokens=dict(tokens)
+    app=FastAPI(title='PaySplit local development API',version='0.5.0',description='LOCAL ONLY. Static development credentials; optional synthetic webhook contract; no real KYC or payments.')
+    @app.middleware('http')
+    async def no_sensitive_cache(request: Request, call_next):
+        response=await call_next(request)
+        if request.url.path.startswith('/v1/'):
+            response.headers['Cache-Control']='no-store'
+        return response
+    def principal(credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]) -> str:
+        token=credentials.credentials if credentials else ''
+        if token.isascii():
+            for expected,user in tokens.items():
+                if secrets.compare_digest(token,expected):
+                    with store.connect() as c:
+                        if c.execute('SELECT 1 FROM users WHERE id=?',(user,)).fetchone(): return user
+        raise HTTPException(401,detail='UNAUTHENTICATED',headers={'WWW-Authenticate':'Bearer'})
+    User=Annotated[str, Depends(principal)]
+    @app.exception_handler(DomainError)
+    async def domain_error(request: Request, exc: DomainError):
+        code=str(exc)
+        status=404 if code=='NOT_FOUND' else 403 if code=='FINANCIAL_ACTION_BLOCKED' else 409 if code in {'DESTINATION_ALREADY_HAS_RULE','CYCLE_ALREADY_CLAIMED','NO_ACTIVE_RULES','PREVIEW_STALE'} else 422
+        return JSONResponse(status_code=status,content={'error':{'code':code}})
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        # Never reflect raw input or exception contexts.
+        return JSONResponse(status_code=422,content={'error':{'code':'INVALID_REQUEST','fields':[{'path':list(e['loc']),'type':e['type']} for e in exc.errors()]}})
+    @app.exception_handler(HTTPException)
+    async def http_error(request: Request, exc: HTTPException):
+        return JSONResponse(status_code=exc.status_code,content={'error':{'code':exc.detail if isinstance(exc.detail,str) else 'HTTP_ERROR'}},headers=exc.headers)
+    @app.exception_handler(sqlite3.IntegrityError)
+    async def constraint_error(request: Request, exc: sqlite3.IntegrityError):
+        return JSONResponse(status_code=409,content={'error':{'code':'CONSTRAINT_CONFLICT'}})
+    @app.exception_handler(sqlite3.OperationalError)
+    async def database_error(request: Request, exc: sqlite3.OperationalError):
+        return JSONResponse(status_code=503,content={'error':{'code':'DATABASE_UNAVAILABLE'}})
+    @app.get('/health')
+    def health():
+        with store.connect() as c: c.execute('SELECT 1').fetchone()
+        return {'status':'ok','environment':'local-development'}
+    @app.get('/v1/me/balances',response_model=BalanceOut)
+    def balances(user: User):
+        with store.connect() as c:
+            c.execute('BEGIN')
+            u=store._one(c,'SELECT eligible FROM users WHERE id=?',(user,))
+            return {'eligible':bool(u['eligible']),'balances_minor':{r['id']:store._balance(c,r['id']) for r in c.execute('SELECT id FROM accounts WHERE user_id=?',(user,))}}
+    @app.get('/v1/destinations',response_model=list[DestinationOut])
+    def destinations(user: User,limit: Annotated[int,Query(ge=1,le=100)]=50,offset: Annotated[int,Query(ge=0,le=100000)]=0):
+        with store.connect() as c:
+            return [dict(r) for r in c.execute('SELECT id,kind FROM destinations WHERE user_id=? ORDER BY id LIMIT ? OFFSET ?',(user,limit,offset))]
+    @app.post('/v1/destinations',status_code=201,response_model=DestinationOut)
+    def add_destination(body: DestinationInput,user: User):
+        dest=str(uuid4()); store.add_destination(user,dest,body.kind)
+        return {'id':dest,'kind':body.kind}
+    @app.get('/v1/rules',response_model=list[RuleOut])
+    def rules(user: User,limit: Annotated[int,Query(ge=1,le=100)]=50,offset: Annotated[int,Query(ge=0,le=100000)]=0):
+        with store.connect() as c:
+            return [dict(r) for r in c.execute('SELECT r.* FROM rules r JOIN destinations d ON d.id=r.destination_id WHERE d.user_id=? ORDER BY priority,seq LIMIT ? OFFSET ?',(user,limit,offset))]
+    @app.put('/v1/destinations/{destination_id}/rule',response_model=RuleOut)
+    def save_rule(destination_id: Identifier,body: RuleInput,user: User):
+        with store.connect() as c:
+            store._one(c,'SELECT id FROM destinations WHERE id=? AND user_id=?',(destination_id,user))
+            existing=c.execute('SELECT id FROM rules WHERE destination_id=?',(destination_id,)).fetchone()
+        rule_id=existing['id'] if existing else 'rule-'+str(uuid4())
+        store.save_rule(user,rule_id,destination_id,body.method,body.value,body.priority,body.active)
+        return {'id':rule_id,'destination_id':destination_id,**body.model_dump()}
+    @app.get('/v1/salary-receipts',response_model=list[ReceiptOut])
+    def receipts(user: User,limit: Annotated[int,Query(ge=1,le=100)]=50,offset: Annotated[int,Query(ge=0,le=100000)]=0):
+        with store.connect() as c:
+            return [dict(r) for r in c.execute('SELECT id,cycle,amount AS amount_minor FROM salary_receipts WHERE user_id=? ORDER BY cycle DESC,id LIMIT ? OFFSET ?',(user,limit,offset))]
+    @app.get('/v1/salary-receipts/{receipt_id}/preview',response_model=PreviewOut)
+    def preview_run(receipt_id: Identifier,user: User):
+        return store.preview_run(user,receipt_id)
+    @app.post('/v1/runs',response_model=RunOut)
+    def start_run(body: RunInput,user: User):
+        run_id=store.start_run(user,body.receipt_id,'manual',expected_revision=body.revision)
+        return run_report(user,run_id)
+    def run_report(user,run_id):
+        report=store.report(user,run_id)
+        return {**report,'balances_minor':report['balances'],'allocations':[{**r,'requested_minor':r['requested'],'available_before_minor':r['available_before']} for r in report['allocations']]}
+    @app.get('/v1/runs/{run_id}',response_model=RunOut)
+    def get_run(run_id: Identifier,user: User):
+        return run_report(user,run_id)
+    @app.get('/v1/runs',response_model=list[RunSummary])
+    def runs(user: User,limit: Annotated[int,Query(ge=1,le=100)]=50,offset: Annotated[int,Query(ge=0,le=100000)]=0):
+        with store.connect() as c:
+            return [dict(r) for r in c.execute('SELECT * FROM runs WHERE user_id=? ORDER BY cycle DESC,id LIMIT ? OFFSET ?',(user,limit,offset))]
+    if webhook is not None:
+        from .webhooks import LocalWebhook, WebhookError, MAX_BODY
+        from starlette.concurrency import run_in_threadpool
+        if not isinstance(webhook, LocalWebhook) or webhook.store is not store:
+            raise ValueError('Expected local webhook bound to this store')
+        @app.post('/v1/local/webhooks', include_in_schema=True)
+        async def local_webhook(request: Request):
+            if len(request.headers.getlist('x-local-timestamp'))!=1 or len(request.headers.getlist('x-local-signature'))!=1:
+                return JSONResponse(status_code=401,content={'error':{'code':'SIGNATURE_INVALID'}})
+            body=bytearray()
+            async for chunk in request.stream():
+                if len(body)+len(chunk)>MAX_BODY:
+                    return JSONResponse(status_code=413,content={'error':{'code':'PAYLOAD_TOO_LARGE'}})
+                body.extend(chunk)
+            try:
+                return await run_in_threadpool(webhook.ingest,bytes(body),request.headers.get('x-local-timestamp',''),request.headers.get('x-local-signature',''))
+            except WebhookError as exc:
+                return JSONResponse(status_code=exc.status,content={'error':{'code':exc.code}})
+    from .reporting_api import register_reporting
+    register_reporting(app,store,principal,bearer,tokens,admin_tokens or {})
+    return app
+
+def app_from_env():
+    """Uvicorn factory; fails closed unless explicitly enabled for local development."""
+    if os.environ.get('PAYSPLIT_LOCAL_ONLY')!='1':
+        raise RuntimeError('Local development flag required; do not deploy this API publicly')
+    return create_app(Store(os.environ['PAYSPLIT_DB']),json.loads(os.environ['PAYSPLIT_DEV_TOKENS']))

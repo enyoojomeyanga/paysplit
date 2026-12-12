@@ -1,0 +1,42 @@
+PaySplit v0.5.0 — local execution evidence
+Python 3.13.5
+........................................................................ [ 64%]
+.......................................                                  [100%]
+111 passed in 11.78s
+
+Executed reporting demonstration:
+{
+  "summary": {
+    "currency": "NGN",
+    "period": "all_history",
+    "eligible": true,
+    "salary_available_minor": 30000000,
+    "reserved_minor": 0,
+    "wallet_balance_minor": 20000000,
+    "salary_received_minor": 60000000,
+    "wallet_allocated_minor": 20000000,
+    "beneficiary_settled_minor": 10000000
+  },
+  "admin": {
+    "total_users": 1,
+    "eligible_fixture_users": 1,
+    "ineligible_fixture_users": 0,
+    "confirmed_salary_minor": 60000000,
+    "unresolved_dead_letters": 0,
+    "currency": "NGN",
+    "environment": "local-fixture"
+  },
+  "notifications": [
+    "split_successful",
+    "payout_settled",
+    "salary_received"
+  ],
+  "statement_closing_minor": {
+    "reserved:demo-user": 0,
+    "salary:demo-user": 30000000,
+    "wallet:demo-wallet": 20000000
+  },
+  "csv_bytes": 998,
+  "pdf_bytes": 2356,
+  "internal_issues": []
+}

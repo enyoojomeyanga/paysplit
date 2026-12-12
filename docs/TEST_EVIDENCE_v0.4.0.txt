@@ -1,0 +1,37 @@
+Python 3.13.5
+........................................................................ [ 75%]
+........................                                                 [100%]
+96 passed in 6.52s
+
+Synthetic HTTP integration demo:
+{
+  "environment": "synthetic local contract; no real funds",
+  "first_webhook": {
+    "status": "accepted",
+    "effect": "receipt_posted"
+  },
+  "duplicate_webhook": {
+    "status": "duplicate",
+    "effect": "receipt_posted"
+  },
+  "payout_webhook": {
+    "status": "accepted",
+    "effect": "outcome_posted"
+  },
+  "run_status": "successful",
+  "balances_minor": {
+    "salary:demo": 30000000,
+    "reserved:demo": 0,
+    "wallet:savings": 20000000
+  },
+  "reconciliation": {
+    "status": "matched",
+    "matched": 2,
+    "pending": 0,
+    "untracked_local_records": 0,
+    "coverage_complete_claimed": true,
+    "issues": [],
+    "internal_issues": []
+  },
+  "internal_issues": []
+}

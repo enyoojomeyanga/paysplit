@@ -1,0 +1,39 @@
+Python 3.13.5
+.............................................                            [100%]
+45 passed in 1.97s
+LOCAL FIXTURE ONLY — no provider contacted
+{
+  "status": "partially_completed",
+  "allocations": [
+    {
+      "rule": "r-tithe",
+      "requested_kobo": 3000000,
+      "status": "successful"
+    },
+    {
+      "rule": "r-mother",
+      "requested_kobo": 10000000,
+      "status": "successful"
+    },
+    {
+      "rule": "r-savings",
+      "requested_kobo": 20000000,
+      "status": "skipped_insufficient"
+    },
+    {
+      "rule": "r-brother",
+      "requested_kobo": 5000000,
+      "status": "successful"
+    }
+  ],
+  "balances_kobo": {
+    "salary:demo": 12000000,
+    "reserved:demo": 0,
+    "wallet:savings": 0
+  },
+  "internal_invariant_issues": []
+}
+
+Real loopback HTTP smoke test: PASS (Uvicorn + HTTPX)
+GET /docs: 200; balances: 200; preview: 200; confirm: 200; repeat: same execution ID
+Salary remaining: 40000000 kobo; wallet: 20000000 kobo; status: successful

@@ -1,0 +1,5 @@
+fastapi==0.128.2
+pydantic==2.13.5
+uvicorn==0.48.0
+
+reportlab==4.4.9

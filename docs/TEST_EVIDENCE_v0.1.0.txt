@@ -1,0 +1,35 @@
+Python 3.13.5
+...........................                                              [100%]
+27 passed in 0.84s
+LOCAL FIXTURE ONLY — no provider contacted
+{
+  "status": "partially_completed",
+  "allocations": [
+    {
+      "rule": "r-tithe",
+      "requested_kobo": 3000000,
+      "status": "successful"
+    },
+    {
+      "rule": "r-mother",
+      "requested_kobo": 10000000,
+      "status": "successful"
+    },
+    {
+      "rule": "r-savings",
+      "requested_kobo": 20000000,
+      "status": "skipped_insufficient"
+    },
+    {
+      "rule": "r-brother",
+      "requested_kobo": 5000000,
+      "status": "successful"
+    }
+  ],
+  "balances_kobo": {
+    "salary:demo": 12000000,
+    "reserved:demo": 0,
+    "wallet:savings": 0
+  },
+  "internal_invariant_issues": []
+}
