@@ -254,6 +254,9 @@ def create_app(store: Store, tokens: dict[str,str] | None = None, *, webhook=Non
     if onboarding is not None:
         from .onboarding_api import register_onboarding
         register_onboarding(app,onboarding,principal,provisioning)
+    if auth is not None and wallet_ledger is not None:
+        from .web import register_web
+        register_web(app)
     return app
 
 def app_from_env():
@@ -267,7 +270,21 @@ def app_from_env():
         store=PostgresStore(os.environ['DATABASE_URL'],os.environ.get('PAYSPLIT_DB_SCHEMA','paysplit'))
         if store.health()!=1:
             raise RuntimeError('Run PostgreSQL migration before starting')
-        return create_app(store,auth=Auth(store,SMTPMailer.from_env()))
+        auth=Auth(store,SMTPMailer.from_env())
+        if os.environ.get('PAYSPLIT_WALLET_SANDBOX')=='1':
+            from .hepaid_webhooks import HePaidInbox,HePaidSignature
+            from .hepaid_http import HePaidHTTP
+            from .hepaid_ledger import WalletLedger
+            from .dojah import DojahSandbox
+            from .onboarding import Onboarding
+            from .provisioning import Provisioning
+            ledger=WalletLedger(store)
+            inbox=HePaidInbox(store,HePaidSignature(os.environ['HEPAID_WEBHOOK_SECRET']))
+            onboarding=Onboarding(store,DojahSandbox.from_env())
+            provisioning=Provisioning(onboarding,ledger,HePaidHTTP.from_env(),
+                product_id=os.environ['HEPAID_PRODUCT_ID'],organization_id=os.environ['HEPAID_ORGANIZATION_ID'])
+            return create_app(store,auth=auth,wallet_ledger=ledger,hepaid_inbox=inbox,onboarding=onboarding,provisioning=provisioning)
+        return create_app(store,auth=auth)
     if os.environ.get('PAYSPLIT_LOCAL_ONLY')!='1':
         raise RuntimeError('Local development flag required; do not deploy this API publicly')
     return create_app(Store(os.environ['PAYSPLIT_DB']),json.loads(os.environ['PAYSPLIT_DEV_TOKENS']))

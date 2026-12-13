@@ -156,3 +156,14 @@ def register_wallet_api(app,ledger,auth,principal,bearer):
             check_admin(c,admin,'hp_outbound_viewed','platform')
             return [dict(x) for x in c.execute("""SELECT q.allocation_id,q.state,q.reason,q.observed_status,q.observed_fee
                 FROM hp_outbound q ORDER BY q.allocation_id LIMIT ? OFFSET ?""",(limit,offset))]
+
+
+    @app.get('/v1/admin/wallet-ledger/users')
+    def users(admin:Admin,limit:Limit=50,offset:Offset=0,search:Annotated[str,Query(max_length=100)]=''):
+        with store.tx() as c:
+            check_admin(c,admin,'hp_users_viewed','platform')
+            return [dict(x) for x in c.execute("""SELECT u.id,u.eligible,
+                EXISTS(SELECT 1 FROM hp_wallet_binding b WHERE b.user_id=u.id) AS funding_account_bound,
+                COALESCE((SELECT SUM(s.gross) FROM hp_credit s WHERE s.user_id=u.id),0) AS gross_received_minor
+                FROM users u WHERE instr(lower(u.id),lower(?))>0 OR ?=''
+                ORDER BY u.id LIMIT ? OFFSET ?""",(search,search,limit,offset))]
