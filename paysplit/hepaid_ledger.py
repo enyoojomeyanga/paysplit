@@ -30,6 +30,10 @@ SCHEMA=(
  available_before BIGINT, status TEXT NOT NULL CHECK(status IN
  ('waiting','skipped_zero','skipped_insufficient','skipped_fee_unapproved','reserved','successful','failed','reversed')),
  UNIQUE(run_id,position))""",
+"""CREATE TABLE IF NOT EXISTS hp_allocation_snapshot(
+ allocation_id TEXT PRIMARY KEY REFERENCES hp_allocation(id),
+ rule_id TEXT NOT NULL, method TEXT NOT NULL, value BIGINT NOT NULL,
+ priority BIGINT NOT NULL, recorded_at TEXT NOT NULL)""",
 """CREATE TABLE IF NOT EXISTS hp_intent(
  allocation_id TEXT PRIMARY KEY REFERENCES hp_allocation(id),
  reference TEXT NOT NULL UNIQUE, bank_code TEXT NOT NULL, account_number TEXT NOT NULL,
@@ -168,8 +172,11 @@ class WalletLedger:
         c.execute('INSERT INTO hp_run VALUES (?,?,?,?)',(run,receipt_id,user,receipt['cycle']))
         for pos,r in enumerate(rules):
             cap=fee_caps.get(r.destination) if r.kind=='beneficiary' else 0
+            aid=uuid4().hex
             c.execute('INSERT INTO hp_allocation VALUES (?,?,?,?,?,?,?,NULL,?)',
-                      (uuid4().hex,run,pos,r.destination,r.kind,r.requested(receipt['gross']),cap,'waiting'))
+                      (aid,run,pos,r.destination,r.kind,r.requested(receipt['gross']),cap,'waiting'))
+            c.execute('INSERT INTO hp_allocation_snapshot VALUES (?,?,?,?,?,?)',
+                      (aid,r.id,r.method,r.value,r.priority,datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00','Z')))
         self._advance(c,run)
         return run
 
@@ -256,7 +263,7 @@ class WalletLedger:
         with self.store.connect() as c:
             c.execute('BEGIN')
             r=dict(self.store._one(c,'SELECT r.*,s.gross,s.net,s.fee,s.organization_fee FROM hp_run r JOIN hp_credit s ON s.id=r.receipt_id WHERE r.id=? AND r.user_id=?',(run,user)))
-            rows=[dict(a) for a in c.execute('SELECT a.*,i.actual_fee FROM hp_allocation a LEFT JOIN hp_intent i ON i.allocation_id=a.id WHERE run_id=? ORDER BY position',(run,))]
+            rows=[dict(a) for a in c.execute('SELECT a.*,i.actual_fee,s.rule_id,s.method,s.value,s.priority,s.recorded_at FROM hp_allocation a LEFT JOIN hp_intent i ON i.allocation_id=a.id LEFT JOIN hp_allocation_snapshot s ON s.allocation_id=a.id WHERE run_id=? ORDER BY position',(run,))]
             r['allocations']=rows
             r['status']='pending' if any(a['status'] in ('reserved','waiting') for a in rows) else 'successful' if all(a['status']=='successful' for a in rows) else 'partially_completed' if any(a['status']=='successful' for a in rows) else 'failed'
             r['balances']={a['id']:self.store._balance(c,a['id']) for a in c.execute('SELECT id FROM accounts WHERE user_id=?',(user,))}
