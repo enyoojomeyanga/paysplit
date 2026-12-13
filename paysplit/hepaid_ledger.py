@@ -1,0 +1,223 @@
+"""Opt-in segregated-wallet accounting; no provider dispatch or public routes.
+
+Uses existing sealed double-entry journals and rule ordering. Dedicated provider
+receipts/runs prevent the legacy fixture scheduler from processing them.
+"""
+from uuid import uuid4
+from datetime import datetime,timezone,timedelta
+from .domain import DomainError,minor
+from .hepaid_evidence import AccountExpectation,TransferExpectation,review_inbox
+
+SCHEMA=(
+"""CREATE TABLE IF NOT EXISTS hp_wallet_binding(
+ user_id TEXT PRIMARY KEY REFERENCES users(id), reference TEXT NOT NULL UNIQUE,
+ provider_id TEXT NOT NULL UNIQUE, product_id TEXT NOT NULL, organization_id TEXT NOT NULL)""",
+"""CREATE TABLE IF NOT EXISTS hp_credit(
+ id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES hp_wallet_binding(user_id),
+ reference TEXT NOT NULL UNIQUE, provider_id TEXT NOT NULL UNIQUE,
+ cycle TEXT NOT NULL, gross BIGINT NOT NULL CHECK(gross>0),
+ fee BIGINT NOT NULL CHECK(fee>=0), net BIGINT NOT NULL CHECK(net>=0 AND net<=gross),
+ organization_fee BIGINT NOT NULL CHECK(organization_fee>=0), paid_at TEXT NOT NULL,
+ CHECK(gross+organization_fee=net+fee))""",
+"""CREATE TABLE IF NOT EXISTS hp_run(
+ id TEXT PRIMARY KEY, receipt_id TEXT NOT NULL UNIQUE REFERENCES hp_credit(id),
+ user_id TEXT NOT NULL REFERENCES hp_wallet_binding(user_id), cycle TEXT NOT NULL,
+ UNIQUE(user_id,cycle))""",
+"""CREATE TABLE IF NOT EXISTS hp_allocation(
+ id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES hp_run(id), position BIGINT NOT NULL,
+ destination_id TEXT NOT NULL REFERENCES destinations(id), kind TEXT NOT NULL,
+ requested BIGINT NOT NULL CHECK(requested>=0), fee_cap BIGINT,
+ available_before BIGINT, status TEXT NOT NULL CHECK(status IN
+ ('waiting','skipped_zero','skipped_insufficient','skipped_fee_unapproved','reserved','successful','failed','reversed')),
+ UNIQUE(run_id,position))""",
+"""CREATE TABLE IF NOT EXISTS hp_intent(
+ allocation_id TEXT PRIMARY KEY REFERENCES hp_allocation(id),
+ reference TEXT NOT NULL UNIQUE, bank_code TEXT NOT NULL, account_number TEXT NOT NULL,
+ account_name TEXT NOT NULL, provider_id TEXT UNIQUE, actual_fee BIGINT,
+ CHECK(actual_fee IS NULL OR actual_fee>=0))""",
+"""CREATE TABLE IF NOT EXISTS hp_applied_event(
+ event_id TEXT PRIMARY KEY REFERENCES hepaid_inbox(event_id), effect TEXT NOT NULL)""",
+)
+
+class WalletLedger:
+    def __init__(self,store):
+        self.store=store
+
+    def migrate(self):
+        with self.store.tx() as c:
+            for ddl in SCHEMA: c.execute(ddl)
+
+    def bind(self,user,*,reference,provider_id,product_id,organization_id):
+        """Trusted provisioning service only, after independent account ownership checks."""
+        for v in (user,reference,provider_id,product_id,organization_id):
+            self.store._identifier(v)
+        with self.store.tx() as c:
+            self.store._eligible(c,user)
+            existing=c.execute('SELECT * FROM hp_wallet_binding WHERE user_id=?',(user,)).fetchone()
+            values=(user,reference,provider_id,product_id,organization_id)
+            if existing:
+                if tuple(existing[k] for k in ('user_id','reference','provider_id','product_id','organization_id'))!=values:
+                    raise DomainError('WALLET_BINDING_CONFLICT')
+                return
+            if (c.execute('SELECT 1 FROM salary_receipts WHERE user_id=?',(user,)).fetchone()
+                or c.execute('SELECT 1 FROM collection_bindings WHERE user_id=?',(user,)).fetchone()
+                or any(self.store._balance(c,r['id']) for r in c.execute('SELECT id FROM accounts WHERE user_id=?',(user,)))):
+                raise DomainError('LEGACY_FUNDS_NOT_ALLOWED')
+            c.execute('INSERT INTO hp_wallet_binding VALUES (?,?,?,?,?)',values)
+
+    def _binding(self,c,user):
+        return self.store._one(c,'SELECT * FROM hp_wallet_binding WHERE user_id=?',(user,))
+
+    def credit(self,client,event_id,user):
+        with self.store.connect() as c:
+            b=self._binding(c,user)
+        expected=AccountExpectation('wallet',b['reference'],b['provider_id'],user,b['product_id'],b['organization_id'])
+        evidence=review_inbox(self.store,client,event_id,expected)
+        cycle=datetime.fromisoformat(evidence.paid_at).astimezone(timezone(timedelta(hours=1))).strftime('%Y-%m')
+        with self.store.tx() as c:
+            self._binding(c,user)
+            old=c.execute('SELECT * FROM hp_credit WHERE reference=? OR provider_id=?',(evidence.reference,evidence.provider_id)).fetchone()
+            values=(user,evidence.reference,evidence.provider_id,cycle,evidence.gross_minor,evidence.fee_minor,
+                    evidence.available_credit_minor,evidence.organization_fee_minor,evidence.paid_at)
+            if old:
+                if tuple(old[k] for k in ('user_id','reference','provider_id','cycle','gross','fee','net','organization_fee','paid_at'))!=values:
+                    raise DomainError('CREDIT_CONFLICT')
+                receipt=old['id']
+            else:
+                receipt='hp-'+uuid4().hex
+                c.execute('INSERT INTO hp_credit VALUES (?,?,?,?,?,?,?,?,?,?)',(receipt,*values))
+                if evidence.available_credit_minor:
+                    self.store._post(c,'hp-credit:'+receipt,'clearing','salary:'+user,evidence.available_credit_minor)
+            self._event(c,event_id,'credit:'+receipt)
+            return receipt
+
+    def _event(self,c,event_id,effect):
+        old=c.execute('SELECT effect FROM hp_applied_event WHERE event_id=?',(event_id,)).fetchone()
+        if old:
+            if old['effect']!=effect: raise DomainError('EVENT_CONFLICT')
+        else: c.execute('INSERT INTO hp_applied_event VALUES (?,?)',(event_id,effect))
+
+    def start(self,user,receipt_id,fee_caps):
+        """Trusted fee authorization snapshot, in kobo, by beneficiary destination.
+        Missing fee authorization skips that rule. No external call occurs here.
+        """
+        if not isinstance(fee_caps,dict): raise DomainError('INVALID_FEE_CAPS')
+        for cap in fee_caps.values(): minor(cap,zero=True)
+        with self.store.tx() as c:
+            self.store._eligible(c,user)
+            self._binding(c,user)
+            receipt=self.store._one(c,'SELECT * FROM hp_credit WHERE id=? AND user_id=?',(receipt_id,user))
+            old=c.execute('SELECT * FROM hp_run WHERE user_id=? AND cycle=?',(user,receipt['cycle'])).fetchone()
+            if old:
+                if old['receipt_id']!=receipt_id: raise DomainError('CYCLE_ALREADY_CLAIMED')
+                return old['id']
+            rules=self.store._active_rules(c,user)
+            if not rules: raise DomainError('NO_ACTIVE_RULES')
+            run=uuid4().hex
+            c.execute('INSERT INTO hp_run VALUES (?,?,?,?)',(run,receipt_id,user,receipt['cycle']))
+            for pos,r in enumerate(rules):
+                cap=fee_caps.get(r.destination) if r.kind=='beneficiary' else 0
+                c.execute('INSERT INTO hp_allocation VALUES (?,?,?,?,?,?,?,NULL,?)',
+                          (uuid4().hex,run,pos,r.destination,r.kind,r.requested(receipt['gross']),cap,'waiting'))
+            self._advance(c,run)
+            return run
+
+    def _advance(self,c,run):
+        r=self.store._one(c,'SELECT r.*,s.net FROM hp_run r JOIN hp_credit s ON s.id=r.receipt_id WHERE r.id=?',(run,))
+        user=r['user_id']
+        rows=c.execute('SELECT a.*,i.actual_fee FROM hp_allocation a LEFT JOIN hp_intent i ON i.allocation_id=a.id WHERE a.run_id=? ORDER BY a.position',(run,)).fetchall()
+        if any(a['status']=='reserved' for a in rows): return
+        if not self.store._one(c,'SELECT eligible FROM users WHERE id=?',(user,))['eligible']: return
+        # Reversed principal is restored to salary, not automatically reallocated.
+        used=sum(a['requested']+(a['actual_fee'] or 0) for a in rows if a['status'] in ('successful','reversed'))
+        remaining=r['net']-used
+        for a in rows:
+            if a['status']!='waiting': continue
+            aid,amount,cap=a['id'],a['requested'],a['fee_cap']
+            available=max(0,min(remaining,self.store._balance(c,'salary:'+user)))
+            if amount==0: status='skipped_zero'
+            elif cap is None: status='skipped_fee_unapproved'
+            elif amount+cap>available: status='skipped_insufficient'
+            elif a['kind']=='wallet':
+                self.store._post(c,'hp-goal:'+aid,'salary:'+user,'wallet:'+a['destination_id'],amount)
+                remaining-=amount
+                status='successful'
+            else:
+                self.store._post(c,'hp-reserve:'+aid,'salary:'+user,'reserved:'+user,amount+cap)
+                status='reserved'
+            c.execute('UPDATE hp_allocation SET status=?,available_before=? WHERE id=?',(status,available,aid))
+            if status=='reserved': return
+
+    def bind_intent(self,user,allocation_id,recipient):
+        """Persist resolved recipient before dispatch. No provider request."""
+        from .hepaid_http import HePaidHTTP
+        bank=recipient['bankCode']; number=recipient['accountNumber']; name=recipient['accountName']
+        HePaidHTTP._bank_fields(bank,number)
+        if not isinstance(name,str) or not 1<=len(name.strip())<=200: raise DomainError('INVALID_RECIPIENT')
+        ref='hp-payout-'+allocation_id
+        with self.store.tx() as c:
+            self.store._eligible(c,user)
+            a=self.store._one(c,'SELECT a.status FROM hp_allocation a JOIN hp_run r ON r.id=a.run_id WHERE a.id=? AND r.user_id=?',(allocation_id,user))
+            if a['status']!='reserved': raise DomainError('PAYOUT_NOT_RESERVED')
+            old=c.execute('SELECT * FROM hp_intent WHERE allocation_id=?',(allocation_id,)).fetchone()
+            if old:
+                if (old['bank_code'],old['account_number'],old['account_name'])!=(bank,number,name):
+                    raise DomainError('INTENT_CONFLICT')
+            else: c.execute('INSERT INTO hp_intent VALUES (?,?,?,?,?,NULL,NULL)',(allocation_id,ref,bank,number,name))
+            return ref
+
+    def outcome(self,client,event_id,user,allocation_id):
+        query='''SELECT a.*,i.reference,i.bank_code,i.account_number,i.account_name,i.provider_id,i.actual_fee,r.user_id
+            FROM hp_allocation a JOIN hp_intent i ON i.allocation_id=a.id JOIN hp_run r ON r.id=a.run_id
+            WHERE a.id=? AND r.user_id=?'''
+        with self.store.connect() as c:
+            b=self._binding(c,user)
+            a=self.store._one(c,query,(allocation_id,user))
+        expected=TransferExpectation(a['reference'],a['requested'],a['bank_code'],a['account_number'],
+                                    a['account_name'],b['reference'],b['product_id'],b['organization_id'])
+        e=review_inbox(self.store,client,event_id,expected)
+        with self.store.tx() as c:
+            a=self.store._one(c,query,(allocation_id,user))
+            if e.fee_minor>a['fee_cap']: raise DomainError('FEE_EXCEEDS_AUTHORIZATION')
+            if a['provider_id'] is not None and (a['provider_id'],a['actual_fee'])!=(e.provider_id,e.fee_minor):
+                raise DomainError('TRANSFER_EVIDENCE_CONFLICT')
+            old=a['status']; principal=a['requested']; cap=a['fee_cap']; fee=e.fee_minor
+            status={'Succeeded':'successful','Failed':'failed','Reversed':'reversed'}.get(e.status)
+            if status is None: raise DomainError('OUTCOME_UNRESOLVED')
+            salary='salary:'+user; reserved='reserved:'+user
+            if old=='reserved':
+                debit=principal+fee if status=='successful' else fee if status=='reversed' else 0
+                if debit: self.store._post(c,'hp-settle:'+allocation_id,reserved,'clearing',debit)
+                release=principal+cap-debit
+                if release: self.store._post(c,'hp-release:'+allocation_id,reserved,salary,release)
+                c.execute('UPDATE hp_intent SET provider_id=?,actual_fee=? WHERE allocation_id=?',(e.provider_id,fee,allocation_id))
+            elif old=='successful' and status=='reversed':
+                self.store._post(c,'hp-reverse:'+allocation_id,'clearing',salary,principal)
+            elif old!=status:
+                raise DomainError('TERMINAL_OUTCOME_CONFLICT')
+            c.execute('UPDATE hp_allocation SET status=? WHERE id=?',(status,allocation_id))
+            self._event(c,event_id,'transfer:'+allocation_id+':'+status)
+            self._advance(c,a['run_id'])
+            return status
+
+    def report(self,user,run):
+        with self.store.connect() as c:
+            r=dict(self.store._one(c,'SELECT r.*,s.gross,s.net,s.fee,s.organization_fee FROM hp_run r JOIN hp_credit s ON s.id=r.receipt_id WHERE r.id=? AND r.user_id=?',(run,user)))
+            rows=[dict(a) for a in c.execute('SELECT a.*,i.actual_fee FROM hp_allocation a LEFT JOIN hp_intent i ON i.allocation_id=a.id WHERE run_id=? ORDER BY position',(run,))]
+            r['allocations']=rows
+            r['status']='pending' if any(a['status'] in ('reserved','waiting') for a in rows) else 'successful' if all(a['status']=='successful' for a in rows) else 'partially_completed' if any(a['status']=='successful' for a in rows) else 'failed'
+            r['balances']={a['id']:self.store._balance(c,a['id']) for a in c.execute('SELECT id FROM accounts WHERE user_id=?',(user,))}
+            return r
+
+    def verify(self):
+        """Check existing sealed journals plus segregated provider reservations."""
+        issues=self.store.verify()
+        with self.store.connect() as c:
+            for r in c.execute('SELECT user_id FROM hp_wallet_binding'):
+                user=r['user_id']
+                expected=c.execute("SELECT COALESCE(SUM(a.requested+a.fee_cap),0) FROM hp_allocation a JOIN hp_run r ON r.id=a.run_id WHERE r.user_id=? AND a.status='reserved'",(user,)).fetchone()[0]
+                actual=self.store._balance(c,'reserved:'+user)
+                if expected==actual:
+                    issues=[i for i in issues if i!='reservation_mismatch:'+user]
+                else: issues.append('hp_reservation_mismatch:'+user)
+        return issues
