@@ -253,7 +253,7 @@ class Store:
                 if b<0: issues.append('negative:'+r['id'])
             liabilities=sum(self._balance(c,r['id']) for r in c.execute("SELECT id FROM accounts WHERE kind!='asset'"))
             if liabilities!=self._balance(c,'clearing'): issues.append('clearing_mismatch')
-            for r in c.execute('SELECT r.id,s.amount,COALESCE(SUM(CASE WHEN a.status IN (\'successful\',\'pending\',\'unknown\') THEN a.requested ELSE 0 END),0) AS allocated FROM runs r JOIN salary_receipts s ON r.receipt_id=s.id LEFT JOIN allocations a ON a.run_id=r.id GROUP BY r.id'):
+            for r in c.execute('SELECT r.id,s.amount,COALESCE(SUM(CASE WHEN a.status IN (\'successful\',\'pending\',\'unknown\') THEN a.requested ELSE 0 END),0) AS allocated FROM runs r JOIN salary_receipts s ON r.receipt_id=s.id LEFT JOIN allocations a ON a.run_id=r.id GROUP BY r.id,s.amount'):
                 if r['allocated']>r['amount']: issues.append('overallocated:'+r['id'])
             for r in c.execute('SELECT id FROM users'):
                 pending=c.execute("SELECT COALESCE(SUM(a.requested),0) FROM allocations a JOIN runs r ON r.id=a.run_id WHERE r.user_id=? AND a.status IN ('pending','unknown')",(r['id'],)).fetchone()[0]
