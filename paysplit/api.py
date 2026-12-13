@@ -86,7 +86,13 @@ class PreviewOut(BaseModel):
 
 bearer = HTTPBearer(auto_error=False)
 
-def create_app(store: Store, tokens: dict[str,str] | None = None, *, webhook=None, admin_tokens=None, auth=None, payments=None, hepaid_inbox=None) -> FastAPI:
+def create_app(store: Store, tokens: dict[str,str] | None = None, *, webhook=None, admin_tokens=None, auth=None, payments=None, hepaid_inbox=None, wallet_ledger=None) -> FastAPI:
+    if wallet_ledger is not None:
+        if auth is None or wallet_ledger.store is not store or payments is not None or hepaid_inbox is None:
+            raise ValueError('Wallet ledger requires isolated credential and HePaid inbox mode')
+        with store.connect() as c:
+            if c.execute('SELECT 1 FROM salary_receipts LIMIT 1').fetchone() or c.execute('SELECT 1 FROM collection_bindings LIMIT 1').fetchone():
+                raise ValueError('Dedicated wallet-mode database required')
     if hepaid_inbox is not None and (auth is None or hepaid_inbox.store is not store or payments is not None):
         raise ValueError('HePaid intake requires isolated credential mode and the same store')
     if payments is not None and (auth is None or payments.store is not store):
@@ -228,6 +234,19 @@ def create_app(store: Store, tokens: dict[str,str] | None = None, *, webhook=Non
                 return await run_in_threadpool(hepaid_inbox.receive,bytes(body),tuple(request.headers.items()))
             except WebhookError as exc:
                 return JSONResponse(status_code=exc.status,content={'error':{'code':exc.code}})
+    if wallet_ledger is not None:
+        # Do not advertise legacy financial projections that omit wallet-mode activity.
+        legacy_paths={
+            '/v1/salary-receipts','/v1/salary-receipts/{receipt_id}/preview',
+            '/v1/runs','/v1/runs/{run_id}','/v1/me/summary','/v1/transactions',
+            '/v1/transactions/{kind}/{reference}','/v1/transactions/{kind}/{reference}/receipt.pdf',
+            '/v1/me/export','/v1/admin/overview','/v1/admin/users',
+            '/v1/admin/users/{user_id}','/v1/admin/users/{user_id}/transactions',
+            '/v1/admin/salary-receipts','/v1/admin/dead-letters','/v1/admin/runs/{run_id}',
+        }
+        app.router.routes[:]=[r for r in app.router.routes if getattr(r,'path',None) not in legacy_paths]
+        from .hepaid_api import register_wallet_api
+        register_wallet_api(app,wallet_ledger,auth,principal,bearer)
     return app
 
 def app_from_env():

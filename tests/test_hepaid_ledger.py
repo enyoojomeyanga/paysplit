@@ -200,3 +200,143 @@ def test_legacy_and_cross_user_paths_blocked(env):
     c=transfer(env,ref,'Succeeded','success-event',sourceWallet='other-wallet')
     with pytest.raises(HePaidError): ledger.outcome(c,'success-event',USER,aid)
     assert not ledger.verify()
+
+
+def test_preview_revision_and_fee_authorization(env):
+    store,ledger,_=env
+    rules(store)
+    receipt=ledger.credit(incoming(env),'credit-event',USER)
+    preview=ledger.preview(USER,receipt,{'bank':3000})
+    assert preview['rows'][0]['requested_minor']==100000
+    assert preview['remaining_minor']==93250
+    with pytest.raises(DomainError,match='PREVIEW_STALE'):
+        ledger.start(USER,receipt,{'bank':2000},expected_revision=preview['revision'])
+    store.save_rule(USER,'goal-rule','goal','fixed',40000,2,True)
+    with pytest.raises(DomainError,match='PREVIEW_STALE'):
+        ledger.start(USER,receipt,{'bank':3000},expected_revision=preview['revision'])
+    updated=ledger.preview(USER,receipt,{'bank':3000})
+    run=ledger.start(USER,receipt,{'bank':3000},expected_revision=updated['revision'])
+    assert ledger.report(USER,run)['balances']['reserved:alice']==103000
+
+def test_event_worker_credit_and_unknown_review(env):
+    from paysplit.hepaid_worker import EventWorker
+    store,ledger,inbox=env
+    c=incoming(env)
+    worker=EventWorker(ledger,c,clock=lambda:NOW); worker.migrate()
+    assert worker.work_once()
+    assert not worker.work_once()
+    with store.connect() as db:
+        assert db.execute('SELECT state FROM hp_event_work').fetchone()[0]=='done'
+        assert db.execute('SELECT count(*) FROM hp_credit').fetchone()[0]==1
+    signed(inbox,'unknown-event','wallet.linked',{})
+    assert worker.work_once()
+    with store.connect() as db:
+        assert db.execute("SELECT state FROM hp_event_work WHERE event_id='unknown-event'").fetchone()[0]=='review'
+    assert not ledger.verify()
+
+def test_worker_retry_and_lease_fencing(env):
+    from paysplit.hepaid_worker import EventWorker
+    store,ledger,_=env
+    c=incoming(env); now=[NOW]
+    c.verify.side_effect=HePaidError('transport_outcome_unknown')
+    worker=EventWorker(ledger,c,clock=lambda:now[0],lease_seconds=5,max_attempts=3)
+    worker.migrate()
+    assert worker.work_once()
+    assert not worker.work_once()
+    now[0]+=2
+    first=worker.claim()
+    assert first is not None
+    now[0]+=6
+    second=worker.claim()
+    assert second is not None and second[1]!=first[1]
+    assert not worker.finish(first,'done')
+    c.verify.side_effect=None
+    worker.process(second[0])
+    assert worker.finish(second,'done')
+    assert not worker.work_once()
+    assert not ledger.verify()
+
+def test_worker_transfer_settlement_and_review(env):
+    from paysplit.hepaid_worker import EventWorker
+    store,ledger,_=env
+    run,aid,ref=prepare(env)
+    c=transfer(env,ref,'Succeeded','success-event')
+    worker=EventWorker(ledger,c,clock=lambda:NOW)
+    worker.migrate()
+    # Existing credit was already posted directly; its review can be repeated safely.
+    # Use its independent provider response for this first inbox event.
+    original=incoming(env)
+    c.wallet.return_value=original.wallet.return_value
+    c.verify.return_value=original.verify.return_value
+    assert worker.work_once()
+    assert worker.work_once()
+    assert ledger.report(USER,run)['status']=='successful'
+    assert not ledger.verify()
+
+
+def test_wallet_api_authentication_preview_and_reporting(env):
+    from fastapi.testclient import TestClient
+    from paysplit.auth import Auth
+    from paysplit.api import create_app
+    store,ledger,inbox=env
+    class Mail:
+        def __init__(self): self.code=None
+        def send(self,email,purpose,token=None):
+            if purpose=='verify': self.code=token
+    mail=Mail()
+    auth=Auth(store,mail,clock=lambda:NOW)
+    app=create_app(store,auth=auth,hepaid_inbox=inbox,wallet_ledger=ledger)
+    password='a long test password'
+    with TestClient(app) as c:
+        assert c.get('/v1/wallet-ledger/summary').status_code==401
+        def register(email):
+            body={'email':email,'first_name':'Test','last_name':'User','password':password,'confirm_password':password}
+            assert c.post('/v1/auth/register',json=body).status_code==202
+            assert c.post('/v1/auth/verify-email',json={'token':mail.code}).status_code==200
+            login=c.post('/v1/auth/login',json={'email':email,'password':password})
+            assert login.status_code==200
+            header={'Authorization':'Bearer '+login.json()['access_token']}
+            return header,c.get('/v1/auth/me',headers=header).json()['id']
+        headers,user=register('wallet-api@example.com')
+        other,bob=register('wallet-other@example.com')
+        store.fixture_eligibility(user,True)
+        ledger.bind(user,reference='wallet-api',provider_id='wallet-api-id',
+                    product_id='product-1',organization_id='org-1')
+        wallet={**SCOPE,'id':'wallet-api-id','reference':'wallet-api','status':'Active',
+                'customer':{'externalId':user},'link':None}
+        payment={**SCOPE,'id':'api-credit-id','reference':'api-credit-ref','status':'Succeeded',
+                 'paymentMethod':'BankTransfer','source':'Wallet','walletId':'wallet-api-id',
+                 'amountPaid':250000,'fee':3750,'feePaidBy':'Recipient','amountRefunded':0,
+                 'paidAt':'2026-12-10T12:00:00+00:00'}
+        signed(inbox,'api-credit-event','wallet.credited',{'transaction':payment,'wallet':wallet})
+        remote=Mock(); remote.wallet.return_value=wallet; remote.verify.return_value=payment
+        receipt=ledger.credit(remote,'api-credit-event',user)
+        store.add_destination(user,'api-goal','wallet')
+        store.save_rule(user,'api-rule','api-goal','fixed',50000,1,True)
+        assert c.get('/v1/me/summary',headers=headers).status_code==404
+        assert c.get('/v1/salary-receipts',headers=headers).status_code==404
+        summary=c.get('/v1/wallet-ledger/summary',headers=headers).json()
+        assert summary['gross_received_minor']==250000
+        assert summary['net_received_minor']==246250
+        assert summary['incoming_fees_minor']==3750
+        assert c.get('/v1/wallet-ledger/receipts',headers=other).json()==[]
+        body={'receipt_id':receipt,'fee_caps':{}}
+        preview=c.post('/v1/wallet-ledger/preview',json=body,headers=headers)
+        assert preview.status_code==200
+        assert preview.json()['remaining_minor']==196250
+        assert c.post('/v1/wallet-ledger/runs',json={**body,'revision':'0'*64},headers=headers).status_code==409
+        started=c.post('/v1/wallet-ledger/runs',json={**body,'revision':preview.json()['revision']},headers=headers)
+        assert started.status_code==201
+        run=started.json()['id']
+        assert c.get('/v1/wallet-ledger/runs/'+run,headers=other).status_code==404
+        assert c.get('/v1/wallet-ledger/summary',headers=headers).json()['wallet_balance_minor']==50000
+        assert len(c.get('/v1/wallet-ledger/transactions',headers=headers).json())==2
+        assert c.get('/v1/admin/wallet-ledger/events',headers=headers).status_code==403
+        auth.provision_admin('wallet-admin@example.com','Test','Admin',password)
+        assert c.post('/v1/auth/verify-email',json={'token':mail.code}).status_code==200
+        token=c.post('/v1/auth/login',json={'email':'wallet-admin@example.com','password':password}).json()['access_token']
+        admin={'Authorization':'Bearer '+token}
+        assert c.get('/v1/admin/wallet-ledger/events',headers=admin).status_code==200
+        assert c.get('/v1/admin/wallet-ledger/users/'+user,headers=admin).json()['wallet_balance_minor']==50000
+        assert c.get('/v1/wallet-ledger/summary',headers=admin).status_code==403
+    assert not ledger.verify()
