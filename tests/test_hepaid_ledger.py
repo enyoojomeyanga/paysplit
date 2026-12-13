@@ -1,0 +1,202 @@
+"""Signed synthetic event tests; exercise actual SQLite/PostgreSQL journals."""
+import hashlib
+import hmac
+import json
+import os
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import Mock
+from uuid import uuid4
+import pytest
+from paysplit.store import Store
+from paysplit.domain import DomainError
+from paysplit.hepaid_webhooks import HePaidInbox,HePaidSignature
+from paysplit.hepaid_ledger import WalletLedger
+from paysplit.hepaid_http import HePaidError
+
+NOW=1796925600
+SECRET='whsec_test_fixture_not_real'
+USER='alice'
+RECIPIENT={'bankCode':'058','accountNumber':'0000000001','accountName':'Sandbox Recipient'}
+SCOPE={'mode':'Test','currency':'NGN','productId':'product-1','organizationId':'org-1'}
+
+@pytest.fixture(params=['sqlite','postgres'])
+def env(request,tmp_path):
+    schema=None
+    if request.param=='sqlite':
+        store=Store(tmp_path/'wallet.db')
+    else:
+        dsn=os.environ.get('PAY_SPLIT_TEST_DATABASE_URL')
+        if not dsn: pytest.skip('PostgreSQL test DSN missing')
+        import psycopg
+        from psycopg import sql
+        from paysplit.postgres import PostgresStore
+        schema='ps_hp_ledger_'+uuid4().hex
+        store=PostgresStore(dsn,schema); store.migrate()
+    try:
+        store.fixture_user(USER,True)
+        store.fixture_user('bob',True)
+        ledger=WalletLedger(store); ledger.migrate()
+        ledger.bind(USER,reference='wallet-alice',provider_id='wallet-1',
+                    product_id='product-1',organization_id='org-1')
+        inbox=HePaidInbox(store,HePaidSignature(SECRET,clock=lambda:NOW))
+        yield store,ledger,inbox
+    finally:
+        if schema:
+            with psycopg.connect(dsn,autocommit=True) as c:
+                c.execute(sql.SQL('DROP SCHEMA {} CASCADE').format(sql.Identifier(schema)))
+
+def signed(inbox,eid,kind,data):
+    event={'id':eid,'type':kind,'mode':'Test','createdAt':'2026-12-10T12:00:00+00:00','data':data}
+    body=json.dumps(event).encode()
+    signature=hmac.new(SECRET.encode(),str(NOW).encode()+b'.'+body,hashlib.sha256).hexdigest()
+    inbox.receive(body,(('HePaid-Signature',f't={NOW},v1={signature}'),
+                        ('HePaid-Event-Id',eid),('HePaid-Event-Type',kind)))
+
+def incoming(env,eid='credit-event',ref='credit-1',payer='Recipient',gross=250000,fee=3750):
+    _,_,inbox=env
+    wallet={**SCOPE,'id':'wallet-1','reference':'wallet-alice','status':'Active',
+            'customer':{'externalId':USER},'link':None}
+    payment={**SCOPE,'id':'provider-'+ref,'reference':ref,'status':'Succeeded','paymentMethod':'BankTransfer',
+             'source':'Wallet','walletId':'wallet-1','amountPaid':gross,'fee':fee,'feePaidBy':payer,
+             'amountRefunded':0,'paidAt':'2026-12-10T12:00:00+00:00'}
+    signed(inbox,eid,'wallet.credited',{'transaction':payment,'wallet':wallet})
+    client=Mock(); client.wallet.return_value=wallet; client.verify.return_value=payment
+    return client
+
+def rules(store):
+    store.add_destination(USER,'bank','beneficiary')
+    store.save_rule(USER,'bank-rule','bank','percentage',4000,1,True)
+    store.add_destination(USER,'goal','wallet')
+    store.save_rule(USER,'goal-rule','goal','fixed',50000,2,True)
+
+def prepare(env,cap=3000):
+    store,ledger,_=env
+    rules(store)
+    receipt=ledger.credit(incoming(env),'credit-event',USER)
+    run=ledger.start(USER,receipt,{'bank':cap})
+    a=ledger.report(USER,run)['allocations'][0]
+    ref=ledger.bind_intent(USER,a['id'],RECIPIENT)
+    return run,a['id'],ref
+
+def transfer(env,ref,status,eid,fee=2500,**changes):
+    _,_,inbox=env
+    data={**SCOPE,'reference':ref,'id':'remote-'+ref,'status':status,'amount':100000,
+          'fee':fee,'recipient':RECIPIENT,'sourceWallet':'wallet-alice'} | changes
+    event={'Succeeded':'transfer.succeeded','Failed':'transfer.failed','Reversed':'transfer.reversed'}[status]
+    signed(inbox,eid,event,data)
+    client=Mock(); client.transfer.return_value=data
+    return client
+
+def test_gross_percentage_net_reservation_and_success(env):
+    store,ledger,_=env
+    run,aid,ref=prepare(env)
+    report=ledger.report(USER,run)
+    assert report['gross']==250000 and report['net']==246250 and report['fee']==3750
+    assert report['allocations'][0]['requested']==100000
+    assert report['balances']=={'salary:alice':143250,'reserved:alice':103000,'wallet:goal':0}
+    assert not ledger.verify()
+    c=transfer(env,ref,'Succeeded','success-event')
+    assert ledger.outcome(c,'success-event',USER,aid)=='successful'
+    report=ledger.report(USER,run)
+    assert report['balances']=={'salary:alice':93750,'reserved:alice':0,'wallet:goal':50000}
+    assert report['status']=='successful'
+    assert report['allocations'][0]['actual_fee']==2500
+    assert not ledger.verify()
+    assert ledger.outcome(c,'success-event',USER,aid)=='successful'
+    assert ledger.report(USER,run)==report
+
+def test_failure_releases_full_cap(env):
+    _,ledger,_=env
+    run,aid,ref=prepare(env)
+    c=transfer(env,ref,'Failed','failure-event')
+    assert ledger.outcome(c,'failure-event',USER,aid)=='failed'
+    report=ledger.report(USER,run)
+    assert report['balances']=={'salary:alice':196250,'reserved:alice':0,'wallet:goal':50000}
+    assert report['status']=='partially_completed'
+    assert not ledger.verify()
+
+def test_reversal_adds_compensation_once(env):
+    store,ledger,_=env
+    run,aid,ref=prepare(env)
+    success=transfer(env,ref,'Succeeded','success-event')
+    ledger.outcome(success,'success-event',USER,aid)
+    reversed_client=transfer(env,ref,'Reversed','reverse-event')
+    assert ledger.outcome(reversed_client,'reverse-event',USER,aid)=='reversed'
+    report=ledger.report(USER,run)
+    assert report['balances']=={'salary:alice':193750,'reserved:alice':0,'wallet:goal':50000}
+    assert report['status']=='partially_completed'
+    assert ledger.outcome(reversed_client,'reverse-event',USER,aid)=='reversed'
+    # A late retry of success is reviewed against current reversed truth.
+    assert ledger.outcome(reversed_client,'success-event',USER,aid)=='reversed'
+    assert ledger.report(USER,run)==report
+    with store.connect() as db:
+        assert db.execute('SELECT count(*) FROM journals WHERE id=?',('hp-reverse:'+aid,)).fetchone()[0]==1
+    assert not ledger.verify()
+
+def test_reversed_first_keeps_fee_and_never_resends(env):
+    _,ledger,_=env
+    run,aid,ref=prepare(env)
+    c=transfer(env,ref,'Reversed','reverse-event')
+    ledger.outcome(c,'reverse-event',USER,aid)
+    assert ledger.report(USER,run)['balances']=={'salary:alice':193750,'reserved:alice':0,'wallet:goal':50000}
+    assert not ledger.verify()
+
+def test_fee_cap_exceeded_keeps_reservation(env):
+    _,ledger,_=env
+    run,aid,ref=prepare(env,cap=1000)
+    before=ledger.report(USER,run)
+    c=transfer(env,ref,'Succeeded','success-event')
+    with pytest.raises(DomainError,match='FEE_EXCEEDS_AUTHORIZATION'):
+        ledger.outcome(c,'success-event',USER,aid)
+    assert ledger.report(USER,run)==before
+    assert not ledger.verify()
+
+def test_insufficient_fee_and_missing_authorization_continue(env):
+    store,ledger,_=env
+    rules(store)
+    receipt=ledger.credit(incoming(env),'credit-event',USER)
+    run=ledger.start(USER,receipt,{'bank':150000})
+    report=ledger.report(USER,run)
+    assert report['allocations'][0]['status']=='skipped_insufficient'
+    assert report['allocations'][1]['status']=='successful'
+    assert report['balances']['salary:alice']==196250
+    assert not ledger.verify()
+
+def test_missing_fee_authorization_and_duplicate_cycle(env):
+    store,ledger,_=env
+    rules(store)
+    receipt=ledger.credit(incoming(env),'credit-event',USER)
+    run=ledger.start(USER,receipt,{})
+    assert ledger.report(USER,run)['allocations'][0]['status']=='skipped_fee_unapproved'
+    assert ledger.start(USER,receipt,{'bank':0})==run
+    second=ledger.credit(incoming(env,'second-event','credit-2'),'second-event',USER)
+    with pytest.raises(DomainError,match='CYCLE_ALREADY_CLAIMED'):
+        ledger.start(USER,second,{'bank':0})
+    assert not ledger.verify()
+
+def test_org_fee_and_credit_dedup(env):
+    store,ledger,_=env
+    c=incoming(env,payer='Organization')
+    ids=list(ThreadPoolExecutor(max_workers=3).map(lambda _:ledger.credit(c,'credit-event',USER),range(4)))
+    assert len(set(ids))==1
+    second=ledger.credit(incoming(env,'retry-event',payer='Organization'),'retry-event',USER)
+    assert second==ids[0]
+    with store.connect() as db:
+        row=db.execute('SELECT gross,net,organization_fee FROM hp_credit').fetchone()
+        assert (row['gross'],row['net'],row['organization_fee'])==(250000,250000,3750)
+        assert db.execute('SELECT count(*) FROM hp_credit').fetchone()[0]==1
+    assert not ledger.verify()
+
+def test_legacy_and_cross_user_paths_blocked(env):
+    store,ledger,_=env
+    run,aid,ref=prepare(env)
+    with pytest.raises(sqlite3.IntegrityError):
+        store.fixture_confirm_salary(USER,'legacy','2026-12',100)
+    with pytest.raises(DomainError):
+        ledger.bind_intent('bob',aid,RECIPIENT)
+    with pytest.raises(DomainError):
+        ledger.report('bob',run)
+    c=transfer(env,ref,'Succeeded','success-event',sourceWallet='other-wallet')
+    with pytest.raises(HePaidError): ledger.outcome(c,'success-event',USER,aid)
+    assert not ledger.verify()
