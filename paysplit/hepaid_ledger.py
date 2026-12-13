@@ -46,6 +46,17 @@ class WalletLedger:
     def migrate(self):
         with self.store.tx() as c:
             for ddl in SCHEMA: c.execute(ddl)
+            # Block the legacy receipt and collection paths for bound customers.
+            if hasattr(self.store,'schema'):
+                c.execute("""CREATE OR REPLACE FUNCTION hp_reject_legacy() RETURNS trigger LANGUAGE plpgsql AS $
+                BEGIN IF EXISTS(SELECT 1 FROM hp_wallet_binding WHERE user_id=NEW.user_id) THEN
+                  RAISE EXCEPTION 'legacy path prohibited' USING ERRCODE='23514'; END IF; RETURN NEW; END; $""")
+                for table in ('salary_receipts','collection_bindings'):
+                    c.execute('DROP TRIGGER IF EXISTS hp_no_legacy ON '+table)
+                    c.execute('CREATE TRIGGER hp_no_legacy BEFORE INSERT ON '+table+' FOR EACH ROW EXECUTE FUNCTION hp_reject_legacy()')
+            else:
+                for table in ('salary_receipts','collection_bindings'):
+                    c.execute('CREATE TRIGGER IF NOT EXISTS hp_no_legacy_'+table+' BEFORE INSERT ON '+table+" WHEN EXISTS(SELECT 1 FROM hp_wallet_binding WHERE user_id=NEW.user_id) BEGIN SELECT RAISE(ABORT,'legacy path prohibited'); END")
 
     def bind(self,user,*,reference,provider_id,product_id,organization_id):
         """Trusted provisioning service only, after independent account ownership checks."""
@@ -73,7 +84,10 @@ class WalletLedger:
             b=self._binding(c,user)
         expected=AccountExpectation('wallet',b['reference'],b['provider_id'],user,b['product_id'],b['organization_id'])
         evidence=review_inbox(self.store,client,event_id,expected)
-        cycle=datetime.fromisoformat(evidence.paid_at).astimezone(timezone(timedelta(hours=1))).strftime('%Y-%m')
+        paid=datetime.fromisoformat(evidence.paid_at)
+        if paid.timestamp()>datetime.now(timezone.utc).timestamp()+300:
+            raise DomainError('FUTURE_CONFIRMATION')
+        cycle=paid.astimezone(timezone(timedelta(hours=1))).strftime('%Y-%m')
         with self.store.tx() as c:
             self._binding(c,user)
             old=c.execute('SELECT * FROM hp_credit WHERE reference=? OR provider_id=?',(evidence.reference,evidence.provider_id)).fetchone()
@@ -196,12 +210,13 @@ class WalletLedger:
             elif old!=status:
                 raise DomainError('TERMINAL_OUTCOME_CONFLICT')
             c.execute('UPDATE hp_allocation SET status=? WHERE id=?',(status,allocation_id))
-            self._event(c,event_id,'transfer:'+allocation_id+':'+status)
+            self._event(c,event_id,'transfer:'+allocation_id)
             self._advance(c,a['run_id'])
             return status
 
     def report(self,user,run):
         with self.store.connect() as c:
+            c.execute('BEGIN')
             r=dict(self.store._one(c,'SELECT r.*,s.gross,s.net,s.fee,s.organization_fee FROM hp_run r JOIN hp_credit s ON s.id=r.receipt_id WHERE r.id=? AND r.user_id=?',(run,user)))
             rows=[dict(a) for a in c.execute('SELECT a.*,i.actual_fee FROM hp_allocation a LEFT JOIN hp_intent i ON i.allocation_id=a.id WHERE run_id=? ORDER BY position',(run,))]
             r['allocations']=rows
@@ -220,4 +235,8 @@ class WalletLedger:
                 if expected==actual:
                     issues=[i for i in issues if i!='reservation_mismatch:'+user]
                 else: issues.append('hp_reservation_mismatch:'+user)
+                total=c.execute('SELECT COALESCE(SUM(net),0) FROM hp_credit WHERE user_id=?',(user,)).fetchone()[0]
+                spent=c.execute("""SELECT COALESCE(SUM(CASE WHEN a.status='successful' THEN a.requested+i.actual_fee WHEN a.status='reversed' THEN i.actual_fee ELSE 0 END),0) FROM hp_allocation a JOIN hp_run r ON r.id=a.run_id JOIN hp_intent i ON i.allocation_id=a.id WHERE r.user_id=?""",(user,)).fetchone()[0]
+                balances=sum(self.store._balance(c,a['id']) for a in c.execute('SELECT id FROM accounts WHERE user_id=?',(user,)))
+                if balances!=total-spent: issues.append('hp_funds_mismatch:'+user)
         return issues
