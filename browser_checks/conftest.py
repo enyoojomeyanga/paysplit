@@ -45,3 +45,41 @@ def workspace(tmp_path):
         server.should_exit=True
         thread.join(timeout=10)
         sock.close()
+
+
+@pytest.fixture
+def funded_workspace(workspace):
+    """Seed solely through synthetic signed inbox and independent mock provider read."""
+    import hashlib,hmac,json
+    from datetime import datetime,timezone,timedelta
+    base,store,auth,mail=workspace
+    email='funded@example.com'
+    password='disposable funded test password'
+    auth.register(email,'Funded','Tester',password,password,'fixture')
+    auth.verify(mail.codes[(email,'verify')],'fixture')
+    with store.connect() as c:
+        user=c.execute('SELECT id FROM auth_identities WHERE email=?',(email,)).fetchone()[0]
+    store.fixture_eligibility(user,True)
+    ledger=WalletLedger(store)
+    ledger.bind(user,reference='browser-wallet',provider_id='browser-wallet-id',product_id='product-browser',organization_id='org-browser')
+    store.add_destination(user,'browser-goal','wallet')
+    store.save_rule(user,'browser-rule','browser-goal','fixed',50000,1,True)
+    scope={'mode':'Test','currency':'NGN','productId':'product-browser','organizationId':'org-browser'}
+    wallet={**scope,'reference':'browser-wallet','id':'browser-wallet-id','status':'Active','customer':{'externalId':user},'link':None}
+    paid=(datetime.now(timezone.utc)-timedelta(seconds=10)).isoformat()
+    transaction={**scope,'reference':'browser-credit','id':'browser-credit-id','status':'Succeeded',
+        'paymentMethod':'BankTransfer','source':'Wallet','walletId':'browser-wallet-id',
+        'amountPaid':250000,'fee':3750,'feePaidBy':'Recipient','amountRefunded':0,'paidAt':paid}
+    event={'id':'browser-credit-event','type':'wallet.credited','mode':'Test','createdAt':paid,
+           'data':{'wallet':wallet,'transaction':transaction}}
+    body=json.dumps(event).encode()
+    secret='whsec_browser_test_fixture'
+    now=int(time.time())
+    signature=hmac.new(secret.encode(),str(now).encode()+b'.'+body,hashlib.sha256).hexdigest()
+    inbox=HePaidInbox(store,HePaidSignature(secret))
+    inbox.receive(body,(('HePaid-Signature',f't={now},v1={signature}'),('HePaid-Event-Id',event['id']),('HePaid-Event-Type',event['type'])))
+    client=Mock();client.wallet.return_value=wallet;client.verify.return_value=transaction
+    from paysplit.hepaid_worker import EventWorker
+    worker=EventWorker(ledger,client);worker.migrate()
+    assert worker.work_once()
+    return base,email,password,ledger,user
