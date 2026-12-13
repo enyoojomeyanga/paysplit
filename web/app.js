@@ -15,7 +15,7 @@ function form(fields,submit,action){const f=el('form',null);for(const field of f
 function actions(...nodes){const d=el('div',null,{class:'actions'});d.append(...nodes);return d}
 function amount(v){if(!/^[0-9]+$/.test(v)||!Number.isSafeInteger(Number(v)))throw Error('Enter a whole number of kobo or basis points.');return Number(v)}
 const customerPages=['Overview','Onboarding','Wallets','Beneficiaries','Split rules','Run now','Transactions','Notifications','Settings'];
-const adminPages=['Admin overview','Users','Salary receipts','Events','Reservations','Outbound','Settings'];
+const adminPages=['Admin overview','Users','Salary receipts','Test pay-ins','Events','Reservations','Outbound','Mail queue','Settings'];
 function show(next){page=next;const version=++generation;view.replaceChildren();say();heading.textContent=next;intro.textContent=identity?'Manage your PaySplit sandbox workspace.':'Securely access your PaySplit account.';nav.replaceChildren();nav.hidden=!identity;logout.hidden=!identity;if(identity){(identity.role==='admin'?adminPages:customerPages).forEach(p=>{const b=button(p,()=>show(p),true);if(p===page)b.setAttribute('aria-current','page');nav.append(b)})}document.querySelector('main').focus();render(next).then(node=>{if(version===generation&&node)view.replaceChildren(node)}).catch(e=>{if(version===generation)say(e.message,true)})}
 async function render(p){
 if(!identity){const switcher=actions(...['Sign in','Register','Verify email','Resend verification','Forgot password','Reset password'].filter(x=>x!==p).map(x=>button(x,()=>show(x),true)));const email=['email','Email address','email'],pass=['password','Password','password'],confirm=['confirm_password','Confirm password','password'],code=['token','Email verification or reset code'];let fields,route;
@@ -85,7 +85,15 @@ if(p==='Transactions'){
 if(p==='Notifications'){const r=await api('/notifications');return card('Notifications',table(['Event','Time','State'],r.map(x=>[human(x.event),x.recorded_at,x.read_at?'Read':button('Mark read',async()=>{await api('/notifications/'+x.id+'/read','PUT');show(p)})])))}
 if(p==='Settings'){
  const n=card('Account',el('p',identity.email||identity.id),el('p','Role: '+identity.role),button('Request password reset',async()=>{if(!identity.email)throw Error('Email unavailable. Sign out and use forgot password.');await api('/auth/forgot-password','POST',{email:identity.email});say('Reset request accepted. Check your email.')}));
- if(identity.role!=='admin'){
+ n.append(card('Change password',el('p','Changing your password signs you out of every session.'),form([['current_password','Current password','password'],['new_password','New password (minimum 15 characters)','password'],['confirm_password','Confirm new password','password']],'Change password',async d=>{
+  await api('/settings/password','PUT',d);token='';identity=null;show('Sign in');say('Password changed. Sign in again.');
+ })));
+ if(identity.role==='admin'){
+  const profile=await api('/admin/profile');
+  n.append(card('Administrator profile',form([['first_name','First name','text',null,false,profile.first_name],['last_name','Last name','text',null,false,profile.last_name],['phone','Nigerian mobile number','tel',null,false,profile.phone||''],['current_password','Confirm current password','password']],'Save profile',async d=>{
+   await api('/admin/profile','PUT',d);identity=await api('/auth/me');show(p);say('Profile updated.');
+  })));
+ }else{
   const prefs=await api('/wallet-ledger/preferences');
   n.append(card('Salary date and notification preferences',el('p',prefs.next_expected_salary_date?'Next expected salary: '+prefs.next_expected_salary_date:'Salary day not set.'),el('p','Estimate only. Actual allocations require a confirmed salary receipt.'),form([['salary_day','Expected monthly salary day (1–31)','number',null,false,String(prefs.salary_day||'')],['optional_reminders','Optional reminder preference','select',[['true','On'],['false','Off']],false,String(prefs.optional_reminders)]],'Save preferences',async x=>{await api('/wallet-ledger/preferences','PUT',{salary_day:amount(x.salary_day),optional_reminders:x.optional_reminders==='true'});show(p)}),el('p','Mandatory notices remain enabled. Optional reminder delivery is not yet configured.',{class:'muted'})));
  }
@@ -124,13 +132,53 @@ if(p==='Admin overview'||p==='Users'){
   prev.disabled=offset===0;next.disabled=rows.length<20;
   list.append(actions(prev,next));
  }
- result.append(form([['search','Search user reference','text',null,true]],'Search',async d=>{offset=0;search=d.search;await load()}),list,el('p','Provider test pay-in is not enabled. No direct balance injection is available.',{class:'muted'}));await load();n.append(result);return n;
+ result.append(form([['search','Search user reference','text',null,true]],'Search',async d=>{offset=0;search=d.search;await load()}),list,el('p','Eligible users with a bound salary account can be selected under Test pay-ins. No direct balance injection is available.',{class:'muted'}));await load();n.append(result);return n;
 }
 if(p==='Salary receipts'){
  const n=card('Confirmed salary receipts'),list=el('div',null);let offset=0,filter={};
  async function load(){const q=new URLSearchParams({...filter,limit:20,offset});const rows=await api('/admin/wallet-ledger/salary-receipts?'+q);list.replaceChildren(table(['User','Cycle','Gross','Net','Fee','Paid at'],rows.map(r=>[r.user_id,r.cycle,money(r.gross_minor),money(r.net_minor),money(r.fee_minor),r.paid_at])));const prev=button('Previous',async()=>{offset=Math.max(0,offset-20);await load()},true),next=button('Next',async()=>{offset+=20;await load()},true);prev.disabled=offset===0;next.disabled=rows.length<20;list.append(actions(prev,next))}
  n.append(form([['user_id','User reference','text',null,true],['cycle','Salary cycle (YYYY-MM)','text',null,true]],'Filter',async d=>{filter=Object.fromEntries(Object.entries(d).filter(([,v])=>v));offset=0;await load()}),list);await load();return n
 }
-const route={Events:'events',Reservations:'reservations',Outbound:'outbound'}[p];if(route){const r=await api('/admin/wallet-ledger/'+route);const cols=r.length?Object.keys(r[0]):['state'];return card(p,table(cols.map(human),r.map(x=>cols.map(k=>x[k]===null?'—':human(x[k])))))}return card('Unavailable',el('p','This view is not implemented.'))}
+if(p==='Test pay-ins'){
+ const n=card('Prepare sandbox pay-in',el('p','Use Monnify Bank Simulator only. Preparation does not transfer or credit funds. Never use a real banking app.'));
+ const listing=card('Your prepared requests');
+ const result=el('div',null);
+ let pendingKey=null,pendingBody=null,offset=0;
+ async function load(){
+  const rows=await api('/admin/wallet-ledger/payins?limit=20&offset='+offset);
+  const data=rows.map(r=>{
+   const link=r.receipt_id?el('span','Provider credit linked'):form([['provider_reference','Confirmed provider reference']],'Link verified receipt',async d=>{
+    await api('/admin/wallet-ledger/payins/'+r.id+'/receipt','PUT',d);await load();
+   });
+   return [r.id,r.user_id,money(r.amount),human(r.status),r.created_at,link];
+  });
+  listing.replaceChildren(el('h2','Your prepared requests'),table(['Request','Customer','Amount','Status','Created','Receipt evidence'],data));
+  const previous=button('Previous',async()=>{offset=Math.max(0,offset-20);await load()},true);
+  const next=button('Next',async()=>{offset+=20;await load()},true);
+  previous.disabled=offset===0;next.disabled=rows.length<20;listing.append(actions(previous,next));
+ }
+ const options=el('div',null);let customerOffset=0,customerSearch='';
+ async function customers(){
+  const query=new URLSearchParams({limit:20,offset:customerOffset,search:customerSearch});
+  const all=await api('/admin/wallet-ledger/users?'+query);
+  const eligible=all.filter(r=>r.eligible&&r.funding_account_bound);
+  options.replaceChildren(table(['Customer','Availability'],all.map(r=>[r.id,r.eligible&&r.funding_account_bound?'Eligible and bound':r.eligible?'Funding account not bound':'Verification required'])));
+  if(eligible.length)options.append(form([['user_id','Eligible customer','select',eligible.map(r=>[r.id,r.id])],['amount_minor','Test amount (kobo)','number']],'Prepare instructions',async d=>{
+   const body={user_id:d.user_id,amount_minor:amount(d.amount_minor)};
+   const encoded=JSON.stringify(body);
+   if(encoded!==pendingBody){pendingKey=crypto.randomUUID();pendingBody=encoded}
+   const r=await api('/admin/wallet-ledger/payins','POST',{...body,request_id:pendingKey});
+   const account=r.funding_account;
+   result.replaceChildren(card('Prepared request',el('p','Request: '+r.id),el('p',human(r.status)),el('p',r.instructions),el('p','Test bank code: '+account.bankCode),el('p','Test account: '+account.accountNumber+' · '+account.accountName),el('p','Expected gross: '+money(r.amount)),table(['Destination','Priority','Estimated allocation'],r.rules.map(x=>[x.destination_id,x.priority,money(x.requested_minor)])),button('Copy test account number',async()=>{await navigator.clipboard.writeText(account.accountNumber);say('Copied test account number. Use simulator only.')},true)));
+   offset=0;await load();
+  }));
+  const prev=button('Previous customers',async()=>{customerOffset=Math.max(0,customerOffset-20);await customers()},true);
+  const next=button('Next customers',async()=>{customerOffset+=20;await customers()},true);
+  prev.disabled=customerOffset===0;next.disabled=all.length<20;options.append(actions(prev,next));
+ }
+ n.append(form([['search','Search customer reference','text',null,true]],'Search',async d=>{customerSearch=d.search;customerOffset=0;await customers()}),options,result,listing);
+ await customers();await load();return n;
+}
+const route={Events:'events',Reservations:'reservations',Outbound:'outbound','Mail queue':'mail-queue'}[p];if(route){const r=await api('/admin/wallet-ledger/'+route);const cols=r.length?Object.keys(r[0]):['state'];return card(p,table(cols.map(human),r.map(x=>cols.map(k=>x[k]===null?'—':human(x[k])))))}return card('Unavailable',el('p','This view is not implemented.'))}
 logout.addEventListener('click',async()=>{try{await api('/auth/logout','POST')}catch{}finally{token='';identity=null;show('Sign in')}});
 show('Sign in');
