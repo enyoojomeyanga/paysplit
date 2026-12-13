@@ -82,3 +82,15 @@ def test_admin_role_and_settings(page,workspace):
     expect(page.locator('#notice')).to_contain_text('Profile updated')
     page.get_by_role('button',name='Sign out').click()
     expect(page.get_by_role('heading',name='Sign in',level=1)).to_be_visible()
+
+
+def test_manual_allocation_browser(page,funded_workspace):
+    base,email,password,ledger,user=funded_workspace
+    login(page,base,email,password)
+    expect(page.get_by_text('Verification approved.')).to_be_visible()
+    nav(page,'Run now')
+    page.get_by_role('button',name='Preview allocation').click()
+    expect(page.get_by_role('heading',name='Review before confirmation')).to_be_visible()
+    page.get_by_role('button',name='Confirm this allocation').click()
+    expect(page.get_by_role('heading',name='Transaction history')).to_be_visible()
+    assert not ledger.verify()
