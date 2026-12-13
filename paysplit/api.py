@@ -86,7 +86,9 @@ class PreviewOut(BaseModel):
 
 bearer = HTTPBearer(auto_error=False)
 
-def create_app(store: Store, tokens: dict[str,str] | None = None, *, webhook=None, admin_tokens=None, auth=None) -> FastAPI:
+def create_app(store: Store, tokens: dict[str,str] | None = None, *, webhook=None, admin_tokens=None, auth=None, payments=None) -> FastAPI:
+    if payments is not None and (auth is None or payments.store is not store):
+        raise ValueError('Sandbox payments require verified credential mode and the same store')
     tokens = tokens or {}
     if auth is not None and (tokens or admin_tokens or webhook is not None or auth.store is not store):
         raise ValueError('Real authentication cannot coexist with fixture credentials or webhooks')
@@ -205,6 +207,9 @@ def create_app(store: Store, tokens: dict[str,str] | None = None, *, webhook=Non
     if auth is not None:
         from .auth_api import register_auth
         register_auth(app,auth,bearer)
+    if payments is not None:
+        from .payment_api import register_payments
+        register_payments(app,auth,bearer,payments)
     return app
 
 def app_from_env():
