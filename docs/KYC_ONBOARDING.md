@@ -1,0 +1,30 @@
+# Nigerian KYC and salary-account provisioning candidate
+
+Provider choice: Dojah EasyOnboard. Its official documentation describes free sandbox testing with synthetic data and hosted government identity and liveness flows. Smile ID requires funded wallet and business KYC for NIN/BVN access in sandbox, making it less suitable for the free-only assessment. No accounts have been created or paid services activated.
+
+Sources:
+- https://docs.dojah.io/api-reference/get-started/authentication
+- https://docs.dojah.io/api-reference/hosted-flows-easyonboard/verification-link
+- https://docs.dojah.io/api-reference/verifications/get-verification
+- https://docs.dojah.io/api-reference/hosted-flows-easyonboard/flow-results-webhooks
+- https://dojah.io/blog/bvn-nin-verification-nigeria
+
+## Flow
+Authenticated verified-email customer saves Nigeria country and normalized mobile phone; other countries are explicitly unsupported until regional configuration is supplied. Select BVN or NIN, never require both for initial verification. Server initiates a hosted session with the configured published sandbox widget, using the documented bvn_with_selfie or nin_with_selfie preset. Save reference and resume code, not identifier or biometric images. Customer uses the hosted link and returns to PaySplit. POST refresh obtains the authoritative record by the server-stored reference. Overall status, matching selected government ID type, government check, selfie/liveness check and matching first/last name must all pass. Missing/ambiguous data remains blocked. No callback or browser-supplied success result is trusted. Provider errors are sanitized; initiation/refresh throttled and in-flight results fenced. Reverification invalidates eligibility. This is a polling implementation; signed KYC webhook and scheduled reverification are not implemented.
+
+DojahSandbox uses only sandbox.dojah.io, TLS verification, no redirects, raw Authorization and AppId headers. Hosted flow is configured in the dashboard; verify that its mode is sandbox and mandatory fraud checks (identity, liveness, face match and user data match) are active before use. The provider's response sample includes inconsistent verification_type examples and does not expand the government_data object; the strict mapper is a candidate contract, must be validated against actual sandbox output. It is intentionally fail-closed. No credential or real identity submitted during development.
+
+## Provisioning
+After approved status, explicit provisioning request independently reads KYC again, checks names and selected ID, and uses the exact unmasked verified identifier if available. Dojah lookup examples show that BVN can be masked and NIN may not be returned. In those cases provisioning remains blocked; no guessing, alternate unverified identifier, or storage of raw number. Verify the actual hosted-flow response and permitted secure handoff with provider before enabling. HePaid uses stable per-user wallet reference and idempotency key, verifies test product/organization, owner, wallet status and funding account details, then binds the one segregated provider wallet. The response contains bank details only for the authenticated owner. No customer.phone passed to HePaid to avoid personal-wallet linking. Provisioning is request-driven after KYC, not yet an automatic background job. Concurrency/revocation between network submission and local binding requires reconciliation; stable key limits duplicate remote creation but does not prove remote idempotency. No actual wallet created.
+
+## Routes and configuration
+Optional credential-mode injection of Onboarding and Provisioning into create_app. No default activation. GET /v1/onboarding, PUT /v1/onboarding/profile, POST /v1/onboarding/verification, POST /v1/onboarding/refresh, optional POST /v1/onboarding/salary-account. Configure privately:
+DOJAH_SANDBOX_APP_ID
+DOJAH_SANDBOX_SECRET_KEY
+DOJAH_SANDBOX_WIDGET_ID
+HEPAID_TEST_SECRET_KEY
+HEPAID_WEBHOOK_SECRET
+HEPAID_PRODUCT_ID
+HEPAID_ORGANIZATION_ID
+
+Existing authentication and financial gating remain. Actual KYC sandbox credentials, published flow, hosted session, verified provider output, secure identifier handoff, dedicated account test funding, frontend camera instructions, international flows, consent/privacy policy, global rate limits and full production controls are outstanding. KYC status is not proof of regulatory compliance or real identity. Tests use mocked provider responses and actual SQLite/PostgreSQL state, no real biometric capture.
