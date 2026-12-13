@@ -62,34 +62,13 @@ def cycle_for(value,now):
     # Nigeria is UTC+1 year-round; expected salary dates do not trigger execution.
     return dt.astimezone(timezone(timedelta(hours=1))).strftime('%Y-%m')
 
-class LocalWebhook:
-    def __init__(self,store: Store,secret: bytes,*,clock=time):
-        if not isinstance(secret,bytes) or len(secret)<32: raise ValueError('local secret must be >=32 bytes')
-        self.store=store; self._secret=secret; self.clock=clock
+class NormalizedEventProcessor:
+    """Internal ledger application only. Call only after provider authentication and verification."""
+    def __init__(self,store: Store,*,clock=time):
+        self.store=store; self.clock=clock
 
-    def bind_collection(self,user_id,reference):
-        self.store._identifier(reference)
-        with self.store.tx() as c:
-            self.store._eligible(c,user_id)
-            c.execute('INSERT INTO collection_bindings VALUES (?,?)',(reference,user_id))
-
-    def bind_recipient(self,user_id,destination_id,reference):
-        self.store._identifier(reference)
-        with self.store.tx() as c:
-            self.store._one(c,"SELECT id FROM destinations WHERE id=? AND user_id=? AND kind='beneficiary'",(destination_id,user_id))
-            c.execute('INSERT INTO recipient_bindings VALUES (?,?)',(reference,destination_id))
-
-    def ingest(self,body: bytes,timestamp: str,signature: str):
+    def _apply_verified(self,event):
         now=int(self.clock())
-        if len(body)>MAX_BODY: raise WebhookError(413,'PAYLOAD_TOO_LARGE')
-        if not re.fullmatch(r'[0-9]{1,12}',timestamp or '') or not re.fullmatch(r'[a-f0-9]{64}',signature or ''):
-            raise WebhookError(401,'SIGNATURE_INVALID')
-        if abs(now-int(timestamp))>300 or not hmac.compare_digest(sign(self._secret,timestamp,body),signature):
-            raise WebhookError(401,'SIGNATURE_INVALID')
-        try: payload=json.loads(body.decode('utf-8'),object_pairs_hook=_unique_pairs,parse_constant=_no_constant)
-        except (ValueError,UnicodeError,RecursionError): raise WebhookError(400,'MALFORMED_PAYLOAD') from None
-        try: event=EVENT.validate_python(payload)
-        except ValidationError: raise WebhookError(422,'SCHEMA_INVALID') from None
         fingerprint=hashlib.sha256(json.dumps(event.model_dump(),sort_keys=True,separators=(',',':')).encode()).hexdigest()
         with self.store.tx() as c:
             old=c.execute('SELECT * FROM webhook_events WHERE event_id=?',(event.event_id,)).fetchone()
@@ -137,3 +116,34 @@ class LocalWebhook:
         try: self.store._record_outcome(c,row['id'],outcome_id,status,data.reference)
         except DomainError as exc: raise WebhookError(409,str(exc)) from None
         return 'verification_required' if status=='unknown' else 'outcome_posted'
+
+
+class LocalWebhook(NormalizedEventProcessor):
+    def __init__(self,store: Store,secret: bytes,*,clock=time):
+        if not isinstance(secret,bytes) or len(secret)<32: raise ValueError('local secret must be >=32 bytes')
+        super().__init__(store,clock=clock); self._secret=secret
+
+    def bind_collection(self,user_id,reference):
+        self.store._identifier(reference)
+        with self.store.tx() as c:
+            self.store._eligible(c,user_id)
+            c.execute('INSERT INTO collection_bindings VALUES (?,?)',(reference,user_id))
+
+    def bind_recipient(self,user_id,destination_id,reference):
+        self.store._identifier(reference)
+        with self.store.tx() as c:
+            self.store._one(c,"SELECT id FROM destinations WHERE id=? AND user_id=? AND kind='beneficiary'",(destination_id,user_id))
+            c.execute('INSERT INTO recipient_bindings VALUES (?,?)',(reference,destination_id))
+
+    def ingest(self,body: bytes,timestamp: str,signature: str):
+        now=int(self.clock())
+        if len(body)>MAX_BODY: raise WebhookError(413,'PAYLOAD_TOO_LARGE')
+        if not re.fullmatch(r'[0-9]{1,12}',timestamp or '') or not re.fullmatch(r'[a-f0-9]{64}',signature or ''):
+            raise WebhookError(401,'SIGNATURE_INVALID')
+        if abs(now-int(timestamp))>300 or not hmac.compare_digest(sign(self._secret,timestamp,body),signature):
+            raise WebhookError(401,'SIGNATURE_INVALID')
+        try: payload=json.loads(body.decode('utf-8'),object_pairs_hook=_unique_pairs,parse_constant=_no_constant)
+        except (ValueError,UnicodeError,RecursionError): raise WebhookError(400,'MALFORMED_PAYLOAD') from None
+        try: event=EVENT.validate_python(payload)
+        except ValidationError: raise WebhookError(422,'SCHEMA_INVALID') from None
+        return self._apply_verified(event)
