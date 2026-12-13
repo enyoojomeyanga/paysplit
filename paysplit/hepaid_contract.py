@@ -1,7 +1,7 @@
 """HePaid test contract from the supplied Get Started page.
 
-This module deliberately does not authenticate HTTP requests or process webhooks:
-the full authentication, request/response and signature specifications are required.
+Shared documented URL and value checks. The HTTP client lives in hepaid_http.
+Endpoint-specific request/response schemas and webhook signatures are still pending.
 Hosted checkout is NOT a dedicated salary account or outbound transfer.
 """
 from urllib.parse import urlsplit, quote
@@ -14,9 +14,8 @@ PAYMENT_EVENTS = frozenset({'payment.succeeded','payment.failed'})
 
 
 def validate_test_secret(key):
-    # The provided docs establish the test prefix, not the full secret-key grammar.
-    # A matching prefix alone cannot prove the key is secret or valid.
-    if not isinstance(key,str) or not key.startswith('hp_test_') or len(key)<=8 or not key.isascii() or any(ch.isspace() for ch in key):
+    # The API reference explicitly distinguishes test secret and public keys.
+    if not isinstance(key,str) or not key.startswith('hp_test_sk_') or len(key)<=11 or not key.isascii() or any(ord(ch)<33 or ord(ch)>126 for ch in key):
         raise ValueError('HEPAID_TEST_KEY_REQUIRED')
 
 
@@ -46,6 +45,8 @@ def validate_checkout_url(value):
 
 def validate_amount_minor(value):
     minor(value)
+    if not 100<=value<=10_000_000_000:
+        raise ValueError('HEPAID_TRANSACTION_AMOUNT_RANGE')
     return value
 
 
