@@ -194,6 +194,7 @@ class HePaidHTTP:
                 pass
             else:
                 raise ValueError('WALLET_REFERENCE_MUST_NOT_BE_UUID')
+        external_id=self._reference(external_id)
         customer=self._customer(email,name,external_id)
         body={'reference':reference,'customer':customer,'currency':'NGN',
               'identity':self._identity(method,number)}
