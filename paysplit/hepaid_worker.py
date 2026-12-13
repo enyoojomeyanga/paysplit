@@ -97,3 +97,35 @@ class EventWorker:
         else:
             self.finish(claim,'done')
         return True
+
+
+def main():
+    """Explicit sandbox command. Processes stored events only; no payout dispatch."""
+    import argparse
+    import os
+    from .postgres import PostgresStore
+    from .hepaid_http import HePaidHTTP
+    parser=argparse.ArgumentParser(description='Process authenticated HePaid sandbox inbox')
+    parser.add_argument('--sandbox-review',action='store_true',required=True)
+    parser.add_argument('--limit',type=int,default=20)
+    args=parser.parse_args()
+    if not 1<=args.limit<=100 or os.environ.get('PAYSPLIT_AUTH_MODE')!='smtp':
+        parser.error('Sandbox credential mode and a limit of 1–100 required')
+    try:
+        store=PostgresStore(os.environ['DATABASE_URL'],os.environ.get('PAYSPLIT_DB_SCHEMA','paysplit'))
+        if store.health()!=1:
+            raise RuntimeError('Migration required')
+        with store.connect() as c:
+            if c.execute('SELECT 1 FROM salary_receipts LIMIT 1').fetchone() or c.execute('SELECT 1 FROM collection_bindings LIMIT 1').fetchone():
+                raise RuntimeError('Dedicated wallet-mode database required')
+        worker=EventWorker(WalletLedger(store),HePaidHTTP.from_env())
+        worker.migrate()
+        count=0
+        while count<args.limit and worker.work_once():
+            count+=1
+        print('Inbox attempts processed:',count)
+    except Exception:
+        parser.exit(1,'Sandbox worker unavailable; inspect private configuration.\\n')
+
+if __name__=='__main__':
+    main()
