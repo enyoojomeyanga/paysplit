@@ -288,6 +288,12 @@ def test_wallet_api_authentication_preview_and_reporting(env):
     app=create_app(store,auth=auth,hepaid_inbox=inbox,wallet_ledger=ledger)
     password='a long test password'
     with TestClient(app) as c:
+        index=c.get('/')
+        assert index.status_code==200 and 'PaySplit' in index.text
+        assert "script-src 'self'" in index.headers['Content-Security-Policy']
+        assert index.headers['Cache-Control']=='no-store'
+        assert c.get('/web-assets/app.js').status_code==200
+        assert c.get('/web-assets/styles.css').status_code==200
         assert c.get('/v1/wallet-ledger/summary').status_code==401
         def register(email):
             body={'email':email,'first_name':'Test','last_name':'User','password':password,'confirm_password':password}
@@ -337,6 +343,10 @@ def test_wallet_api_authentication_preview_and_reporting(env):
         token=c.post('/v1/auth/login',json={'email':'wallet-admin@example.com','password':password}).json()['access_token']
         admin={'Authorization':'Bearer '+token}
         assert c.get('/v1/admin/wallet-ledger/events',headers=admin).status_code==200
+        directory=c.get('/v1/admin/wallet-ledger/users',headers=admin)
+        assert directory.status_code==200
+        assert any(r['id']==user and r['gross_received_minor']==250000 for r in directory.json())
+        assert c.get('/v1/admin/wallet-ledger/users',headers=headers).status_code==403
         assert c.get('/v1/admin/wallet-ledger/users/'+user,headers=admin).json()['wallet_balance_minor']==50000
         assert c.get('/v1/wallet-ledger/summary',headers=admin).status_code==403
     assert not ledger.verify()
