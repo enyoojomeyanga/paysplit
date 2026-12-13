@@ -272,3 +272,71 @@ def test_worker_transfer_settlement_and_review(env):
     assert worker.work_once()
     assert ledger.report(USER,run)['status']=='successful'
     assert not ledger.verify()
+
+
+def test_wallet_api_authentication_preview_and_reporting(env):
+    from fastapi.testclient import TestClient
+    from paysplit.auth import Auth
+    from paysplit.api import create_app
+    store,ledger,inbox=env
+    class Mail:
+        def __init__(self): self.code=None
+        def send(self,email,purpose,token=None):
+            if purpose=='verify': self.code=token
+    mail=Mail()
+    auth=Auth(store,mail,clock=lambda:NOW)
+    app=create_app(store,auth=auth,hepaid_inbox=inbox,wallet_ledger=ledger)
+    password='a long test password'
+    with TestClient(app) as c:
+        assert c.get('/v1/wallet-ledger/summary').status_code==401
+        def register(email):
+            body={'email':email,'first_name':'Test','last_name':'User','password':password,'confirm_password':password}
+            assert c.post('/v1/auth/register',json=body).status_code==202
+            assert c.post('/v1/auth/verify-email',json={'token':mail.code}).status_code==200
+            login=c.post('/v1/auth/login',json={'email':email,'password':password})
+            assert login.status_code==200
+            header={'Authorization':'Bearer '+login.json()['access_token']}
+            return header,c.get('/v1/auth/me',headers=header).json()['id']
+        headers,user=register('wallet-api@example.com')
+        other,bob=register('wallet-other@example.com')
+        store.fixture_eligibility(user,True)
+        ledger.bind(user,reference='wallet-api',provider_id='wallet-api-id',
+                    product_id='product-1',organization_id='org-1')
+        wallet={**SCOPE,'id':'wallet-api-id','reference':'wallet-api','status':'Active',
+                'customer':{'externalId':user},'link':None}
+        payment={**SCOPE,'id':'api-credit-id','reference':'api-credit-ref','status':'Succeeded',
+                 'paymentMethod':'BankTransfer','source':'Wallet','walletId':'wallet-api-id',
+                 'amountPaid':250000,'fee':3750,'feePaidBy':'Recipient','amountRefunded':0,
+                 'paidAt':'2026-12-10T12:00:00+00:00'}
+        signed(inbox,'api-credit-event','wallet.credited',{'transaction':payment,'wallet':wallet})
+        remote=Mock(); remote.wallet.return_value=wallet; remote.verify.return_value=payment
+        receipt=ledger.credit(remote,'api-credit-event',user)
+        store.add_destination(user,'api-goal','wallet')
+        store.save_rule(user,'api-rule','api-goal','fixed',50000,1,True)
+        assert c.get('/v1/me/summary',headers=headers).status_code==404
+        assert c.get('/v1/salary-receipts',headers=headers).status_code==404
+        summary=c.get('/v1/wallet-ledger/summary',headers=headers).json()
+        assert summary['gross_received_minor']==250000
+        assert summary['net_received_minor']==246250
+        assert summary['incoming_fees_minor']==3750
+        assert c.get('/v1/wallet-ledger/receipts',headers=other).json()==[]
+        body={'receipt_id':receipt,'fee_caps':{}}
+        preview=c.post('/v1/wallet-ledger/preview',json=body,headers=headers)
+        assert preview.status_code==200
+        assert preview.json()['remaining_minor']==196250
+        assert c.post('/v1/wallet-ledger/runs',json={**body,'revision':'0'*64},headers=headers).status_code==409
+        started=c.post('/v1/wallet-ledger/runs',json={**body,'revision':preview.json()['revision']},headers=headers)
+        assert started.status_code==201
+        run=started.json()['id']
+        assert c.get('/v1/wallet-ledger/runs/'+run,headers=other).status_code==404
+        assert c.get('/v1/wallet-ledger/summary',headers=headers).json()['wallet_balance_minor']==50000
+        assert len(c.get('/v1/wallet-ledger/transactions',headers=headers).json())==2
+        assert c.get('/v1/admin/wallet-ledger/events',headers=headers).status_code==403
+        auth.provision_admin('wallet-admin@example.com','Test','Admin',password)
+        assert c.post('/v1/auth/verify-email',json={'token':mail.code}).status_code==200
+        token=c.post('/v1/auth/login',json={'email':'wallet-admin@example.com','password':password}).json()['access_token']
+        admin={'Authorization':'Bearer '+token}
+        assert c.get('/v1/admin/wallet-ledger/events',headers=admin).status_code==200
+        assert c.get('/v1/admin/wallet-ledger/users/'+user,headers=admin).json()['wallet_balance_minor']==50000
+        assert c.get('/v1/wallet-ledger/summary',headers=admin).status_code==403
+    assert not ledger.verify()
