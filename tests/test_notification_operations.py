@@ -106,3 +106,26 @@ def test_payin_requires_monnify_account(env):
     service=AdminPayins(ledger,provider); service.migrate()
     with pytest.raises(DomainError,match='MONNIFY_TEST_ACCOUNT_UNAVAILABLE'):
         service.prepare(admin,USER,'test-1',250000)
+
+
+def test_admin_profile_and_password_reauthentication(env):
+    from paysplit.settings import Settings
+    from paysplit.auth import AuthError
+    store,ledger,_=env
+    admin,_=setup(env)
+    auth=Auth(store,Mock())
+    settings=Settings(auth);settings.migrate()
+    with store.tx() as c:
+        c.execute('UPDATE auth_identities SET verified_at=1 WHERE id=?',(admin,))
+    session=auth.login('admin@example.com','long fixture password','peer')
+    identity=auth.resolve(session['access_token'])
+    with pytest.raises(AuthError,match='INVALID_CREDENTIALS'):
+        settings.edit_admin(identity,'wrong','New','Name','08012345678','peer')
+    settings.edit_admin(identity,'long fixture password','New','Name','08012345678','peer')
+    profile=settings.admin_profile(auth.resolve(session['access_token']))
+    assert profile['first_name']=='New' and profile['phone']=='+2348012345678'
+    with pytest.raises(AuthError,match='PASSWORD_MISMATCH'):
+        settings.change_password(identity,'long fixture password','new fixture password','mismatch','peer')
+    settings.change_password(identity,'long fixture password','new fixture password','new fixture password','peer')
+    with pytest.raises(AuthError): auth.resolve(session['access_token'])
+    assert auth.login('admin@example.com','new fixture password','peer')['role']=='admin'
