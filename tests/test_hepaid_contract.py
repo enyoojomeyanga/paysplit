@@ -11,8 +11,8 @@ def test_reference_cannot_change_endpoint(reference):
     with pytest.raises(ValueError): verify_transaction_url(reference)
 
 def test_test_mode_guard():
-    validate_test_secret('hp_test_example_placeholder')
-    for value in ('hp_live_example','hp_test_','hp_test_a\n',''):
+    validate_test_secret('hp_test_sk_example_placeholder')
+    for value in ('hp_live_sk_example','hp_test_pk_example','hp_test_sk_','hp_test_sk_a\n',''):
         with pytest.raises(ValueError): validate_test_secret(value)
 
 def test_checkout_host():
@@ -31,7 +31,7 @@ def test_reject_untrusted_checkout(url):
 
 def test_amount_and_terminal_status():
     assert validate_amount_minor(500000)==500000
-    for value in (True,5.5,0,-1):
+    for value in (True,5.5,0,-1,99,10_000_000_001):
         with pytest.raises(Exception): validate_amount_minor(value)
     assert terminal_status('Succeeded')=='succeeded'
     assert terminal_status('Failed')=='failed'
