@@ -1,6 +1,6 @@
 """Sandbox-only HePaid HTTP transport, based on API reference introduction.
 
-Documented checkout, virtual-account and wallet requests only; no payouts or webhook authentication.
+Documented sandbox checkout, funding, and transfer transport; no ledger effects.
 Returned data is raw provider evidence, not permission to post to a ledger.
 """
 import json
@@ -79,13 +79,14 @@ class HePaidHTTP:
         path=url[len(TEST_BASE):]
         ref=r'[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,99}'
         query=r'\?page=[1-9][0-9]{0,8}&pageSize=(?:[1-9]|[1-9][0-9]|100)'
-        read=(path=='/product' or
+        read=(path in ('/product','/balances','/banks?currency=NGN') or
+              re.fullmatch(r'/banks/resolve\?currency=NGN&bankCode=[0-9]{3,6}&accountNumber=[0-9]{10}',path) or
               re.fullmatch(r'/transactions/'+ref,path) or
-              re.fullmatch(r'/(?:virtual-accounts|wallets|wallet-credits)/'+ref,path) or
-              re.fullmatch(r'/(?:virtual-accounts|wallets|wallet-credits)'+query,path) or
+              re.fullmatch(r'/(?:virtual-accounts|wallets|wallet-credits|transfers)/'+ref,path) or
+              re.fullmatch(r'/(?:virtual-accounts|wallets|wallet-credits|transfers)'+query,path) or
               re.fullmatch(r'/(?:virtual-accounts|wallets)/'+ref+r'/transactions'+query,path))
         verify=bool(re.fullmatch(r'/transactions/'+ref+r'/verify',path))
-        create=path in ('/transactions','/virtual-accounts','/wallets')
+        create=path in ('/transactions','/virtual-accounts','/wallets','/transfers')
         if method=='GET':
             if not read or key is not None or body is not None:
                 raise ValueError('Unsupported read')
@@ -249,3 +250,89 @@ class HePaidHTTP:
 
     def wallet_credits(self,page=1,page_size=25):
         return self._request('GET',TEST_BASE+'/wallet-credits'+self._page(page,page_size))
+
+    def balances(self):
+        data=self._request('GET',TEST_BASE+'/balances')
+        if not isinstance(data,list):
+            raise HePaidError('invalid_balance_response')
+        seen=set()
+        for row in data:
+            if (not isinstance(row,dict) or row.get('mode')!='Test'
+                or not isinstance(row.get('currency'),str)
+                or not re.fullmatch(r'[A-Z]{3}',row['currency'])
+                or row['currency'] in seen
+                or any(type(row.get(k)) is not int or row[k]<0 for k in ('available','inTransit'))):
+                raise HePaidError('invalid_balance_response')
+            seen.add(row['currency'])
+        return data
+
+    def banks(self):
+        data=self._request('GET',TEST_BASE+'/banks?currency=NGN')
+        if not isinstance(data,list) or any(not isinstance(x,dict)
+                or not isinstance(x.get('code'),str) or not re.fullmatch(r'[0-9]{3,6}',x['code'])
+                or not isinstance(x.get('name'),str) or not x['name'].strip() for x in data):
+            raise HePaidError('invalid_bank_response')
+        # Do not fetch or trust logo URLs from a provider response.
+        return [{'code':x['code'],'name':x['name']} for x in data]
+
+    @staticmethod
+    def _bank_fields(bank_code,account_number):
+        if (not isinstance(bank_code,str) or not re.fullmatch(r'[0-9]{3,6}',bank_code)
+                or not isinstance(account_number,str) or not re.fullmatch(r'[0-9]{10}',account_number)):
+            raise ValueError('INVALID_BANK_DETAILS')
+
+    def resolve_bank_account(self,bank_code,account_number):
+        self._bank_fields(bank_code,account_number)
+        query=urlencode({'currency':'NGN','bankCode':bank_code,'accountNumber':account_number})
+        data=self._request('GET',TEST_BASE+'/banks/resolve?'+query)
+        if (not isinstance(data,dict) or data.get('bankCode')!=bank_code
+                or data.get('accountNumber')!=account_number
+                or not isinstance(data.get('accountName'),str) or not data['accountName'].strip()):
+            raise HePaidError('recipient_evidence_mismatch')
+        return {k:data[k] for k in ('bankCode','accountNumber','accountName')}
+
+    def create_transfer(self,*,reference,amount_minor,resolved_recipient,narration,idempotency_key,source_wallet=None):
+        """Transport only: pass the previously verified and authorized recipient.
+        Caller must persist immutable request/key, reserve amount plus fees and
+        establish authority over source funds before invocation. Never auto-retry.
+        """
+        reference=self._reference(reference)
+        amount=validate_amount_minor(amount_minor)
+        if not isinstance(resolved_recipient,dict):
+            raise ValueError('INVALID_RECIPIENT')
+        bank=resolved_recipient.get('bankCode')
+        number=resolved_recipient.get('accountNumber')
+        name=resolved_recipient.get('accountName')
+        self._bank_fields(bank,number)
+        if not isinstance(name,str) or not name.strip() or len(name)>200:
+            raise ValueError('INVALID_RECIPIENT_NAME')
+        if not isinstance(narration,str) or not 1<=len(narration.strip())<=100:
+            raise ValueError('INVALID_NARRATION')
+        if source_wallet is not None:
+            source_wallet=self._reference(source_wallet)
+        body={'reference':reference,'amount':amount,'currency':'NGN',
+              'recipient':{'bankCode':bank,'accountNumber':number,'accountName':name},
+              'narration':narration,'sourceWallet':source_wallet}
+        data=self._bound(self._request('POST',TEST_BASE+'/transfers',key=idempotency_key,body=body),reference)
+        self._transfer_fields(data)
+        recipient=data.get('recipient')
+        if (data['amount']!=amount or data.get('sourceWallet')!=source_wallet
+                or not isinstance(recipient,dict)
+                or any(recipient.get(k)!=v for k,v in body['recipient'].items())):
+            raise HePaidError('transfer_evidence_mismatch')
+        return data
+
+    @staticmethod
+    def _transfer_fields(data):
+        if (data.get('status') not in ('Pending','Processing','Succeeded','Failed','Reversed')
+                or type(data.get('amount')) is not int or not 100<=data['amount']<=10_000_000_000
+                or type(data.get('fee')) is not int or data['fee']<0):
+            raise HePaidError('invalid_transfer_response')
+        return data
+
+    def transfer(self,reference):
+        reference=self._reference(reference)
+        return self._transfer_fields(self._bound(self._request('GET',TEST_BASE+'/transfers/'+reference),reference))
+
+    def transfers(self,page=1,page_size=25):
+        return self._request('GET',TEST_BASE+'/transfers'+self._page(page,page_size))
