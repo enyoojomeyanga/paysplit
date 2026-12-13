@@ -340,3 +340,132 @@ def test_wallet_api_authentication_preview_and_reporting(env):
         assert c.get('/v1/admin/wallet-ledger/users/'+user,headers=admin).json()['wallet_balance_minor']==50000
         assert c.get('/v1/wallet-ledger/summary',headers=admin).status_code==403
     assert not ledger.verify()
+
+
+def approved_run(env,*,automatic=True,cap=3000):
+    from paysplit.hepaid_authorizations import Authorizations
+    from datetime import datetime,timezone
+    store,ledger,_=env
+    authz=Authorizations(ledger,clock=lambda:datetime(2026,12,9,tzinfo=timezone.utc))
+    authz.migrate()
+    rules(store)
+    client=Mock(); client.resolve_bank_account.return_value=RECIPIENT
+    authz.resolve(client,USER,'bank','058','0000000001')
+    authz.approve(USER,'bank','058','0000000001','Sandbox Recipient')
+    if automatic: authz.enable(USER,{'bank':cap})
+    receipt=ledger.credit(incoming(env),'credit-event',USER)
+    if automatic:
+        runs=authz.schedule(); assert len(runs)==1
+        run=runs[0]
+        assert authz.schedule()==[]
+    else:
+        preview=ledger.preview(USER,receipt,{'bank':cap})
+        run=authz.manual_start(USER,receipt,{'bank':cap},preview['revision'])
+    return authz,run,ledger.report(USER,run)['allocations'][0]['id']
+
+def test_outbound_real_transport_blocked(env):
+    from paysplit.hepaid_outbound import Outbound
+    store,ledger,_=env
+    _,run,aid=approved_run(env)
+    remote=Mock()
+    with pytest.raises(ValueError): Outbound(ledger,remote,allow_fixture_dispatch=True)
+    worker=Outbound(ledger,remote); worker.migrate()
+    assert worker.prepare()==1
+    assert not worker.dispatch_once()
+    assert worker.reconcile(aid)=='blocked_fee'
+    assert not remote.method_calls
+    assert ledger.report(USER,run)['balances']['reserved:alice']==103000
+
+def test_fixture_dispatch_and_signed_settlement(env):
+    from paysplit.hepaid_outbound import Outbound,LocalTransferGateway
+    from paysplit.hepaid_worker import EventWorker
+    store,ledger,inbox=env
+    _,run,aid=approved_run(env,automatic=False)
+    gateway=LocalTransferGateway(store,fee_minor=2500)
+    worker=Outbound(ledger,gateway,allow_fixture_dispatch=True); worker.migrate()
+    assert worker.prepare()==1 and worker.prepare()==0
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results=list(pool.map(lambda _:worker.dispatch_once(),range(4)))
+    assert sum(results)==1 and gateway.calls==1
+    ref='hp-payout-'+aid
+    assert gateway.transfer(ref)['status']=='Pending'
+    assert ledger.report(USER,run)['status']=='pending'
+    gateway.fixture_status(ref,'Succeeded')
+    assert worker.reconcile(aid)=='awaiting_event'
+    assert ledger.report(USER,run)['status']=='pending'
+    signed(inbox,'fixture-transfer-event','transfer.succeeded',gateway.transfer(ref))
+    assert ledger.outcome(gateway,'fixture-transfer-event',USER,aid)=='successful'
+    assert worker.reconcile(aid)=='done'
+    assert ledger.report(USER,run)['balances']=={'salary:alice':93750,'reserved:alice':0,'wallet:goal':50000}
+    assert not ledger.verify()
+
+def test_uncertain_dispatch_never_resends(env):
+    from paysplit.hepaid_outbound import Outbound,LocalTransferGateway
+    store,ledger,_=env
+    _,run,aid=approved_run(env)
+    gateway=LocalTransferGateway(store,fee_minor=2500)
+    gateway.timeout_after_commit=True
+    worker=Outbound(ledger,gateway,allow_fixture_dispatch=True); worker.migrate()
+    assert worker.prepare()==1
+    assert worker.dispatch_once()
+    assert not worker.dispatch_once()
+    assert gateway.calls==1
+    assert worker.reconcile(aid)=='awaiting_event'
+    assert ledger.report(USER,run)['balances']['reserved:alice']==103000
+
+def test_revocation_and_fee_cap_block_submission(env):
+    from paysplit.hepaid_outbound import Outbound,LocalTransferGateway
+    store,ledger,_=env
+    authz,run,aid=approved_run(env)
+    gateway=LocalTransferGateway(store,fee_minor=2500)
+    worker=Outbound(ledger,gateway,allow_fixture_dispatch=True); worker.migrate()
+    assert worker.prepare()==1
+    authz.revoke(USER,'bank')
+    assert not worker.dispatch_once()
+    assert gateway.calls==0
+    with store.connect() as c:
+        assert c.execute('SELECT reason FROM hp_outbound').fetchone()[0]=='CONSENT_REVOKED'
+    assert ledger.report(USER,run)['balances']['reserved:alice']==103000
+
+def test_fixture_fee_ceiling_blocks_before_submit(env):
+    from paysplit.hepaid_outbound import Outbound,LocalTransferGateway
+    store,ledger,_=env
+    _,run,aid=approved_run(env,cap=1000)
+    gateway=LocalTransferGateway(store,fee_minor=2500)
+    worker=Outbound(ledger,gateway,allow_fixture_dispatch=True); worker.migrate()
+    assert worker.prepare()==1
+    assert not worker.dispatch_once()
+    assert gateway.calls==0
+    assert worker.reconcile(aid)=='blocked_fee'
+
+def test_recipient_and_policy_checks(env):
+    from paysplit.hepaid_authorizations import Authorizations
+    from datetime import datetime,timezone
+    store,ledger,_=env
+    authz=Authorizations(ledger,clock=lambda:datetime(2026,12,9,tzinfo=timezone.utc))
+    authz.migrate(); rules(store)
+    client=Mock(); client.resolve_bank_account.return_value=RECIPIENT
+    with pytest.raises(DomainError): authz.resolve(client,'bob','bank','058','0000000001')
+    client.resolve_bank_account.assert_not_called()
+    authz.resolve(client,USER,'bank','058','0000000001')
+    with pytest.raises(DomainError): authz.approve(USER,'bank','058','0000000001','Incorrect')
+    with pytest.raises(DomainError): authz.enable(USER,{'bank':3000})
+    authz.approve(USER,'bank','058','0000000001','Sandbox Recipient')
+    authz.enable(USER,{'bank':3000})
+    ledger.credit(incoming(env),'credit-event',USER)
+    store.save_rule(USER,'goal-rule','goal','fixed',40000,2,True)
+    assert authz.schedule()==[]
+    with store.connect() as c: assert c.execute('SELECT enabled FROM hp_auto_policy').fetchone()[0]==0
+
+def test_no_retroactive_auto_run(env):
+    from paysplit.hepaid_authorizations import Authorizations
+    from datetime import datetime,timezone
+    store,ledger,_=env
+    authz=Authorizations(ledger,clock=lambda:datetime(2026,12,11,tzinfo=timezone.utc))
+    authz.migrate(); rules(store)
+    client=Mock(); client.resolve_bank_account.return_value=RECIPIENT
+    authz.resolve(client,USER,'bank','058','0000000001')
+    authz.approve(USER,'bank','058','0000000001','Sandbox Recipient')
+    ledger.credit(incoming(env),'credit-event',USER)
+    authz.enable(USER,{'bank':3000})
+    assert authz.schedule()==[]
