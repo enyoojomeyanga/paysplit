@@ -1,40 +1,46 @@
-# PaySplit v0.5.0 — Administration and Reporting
+# PaySplit — salary allocation sandbox candidate
 
-Cumulative local-development release. Synthetic funds and credentials only. **Do not expose publicly.** Real authentication, KYC, provider sandboxes, email delivery and hosted deployment are not implemented.
+PaySplit manages confirmed salary credits, internal savings goals and authorized beneficiary allocations. The approved design uses one segregated HePaid provider wallet per customer, with internal double-entry subledgers. Python/FastAPI serves a same-origin responsive HTML/CSS/JavaScript interface; PostgreSQL stores credential-mode state.
 
-## Run
+**Not production ready.** External KYC, salary funding, SMTP and transfers have not been demonstrated end-to-end. No real money, live provider keys, or direct synthetic credit injection is permitted in the credential-mode deployment. External outbound dispatch is currently blocked by the unverified fee ceiling.
 
-Python 3.13.5 was used for testing. In the extracted directory:
+## Start privately
 
-```sh
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements-dev.txt
-python -m pytest -q
-python -m paysplit.reporting_demo
-python -m paysplit.api_demo
+Install Python 3.13 and use a dedicated disposable PostgreSQL database. On Windows PowerShell:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-sandbox.txt
+Copy-Item .env.example .env
 ```
 
-The last command exposes a temporary customer demo on loopback `http://127.0.0.1:8000/docs`. It prints a temporary token. For the admin and reporting demonstration use `reporting_demo` (in-process HTTP TestClient). For a local admin-enabled application factory call `provision_admin(store, 'operator')` once via trusted local Python code, then `create_app(store, {customer_token: 'existing-user'}, admin_tokens={admin_token: 'operator'})`. Generate both tokens with `secrets.token_urlsafe(32)`; never commit tokens. No admin registration or money mutation HTTP endpoint exists. The default environment factory does not enable admin routes with credentials.
+Populate .env locally using authorized sandbox credentials. Never paste keys into GitHub, chat, screenshots or browser code. Use the environment names in .env.example. Obtain a published Dojah sandbox widget, HePaid test secret/product/organization and webhook signing secret, and TLS SMTP settings.
 
-## Changes
+```powershell
+.\.venv\Scripts\python.exe -m paysplit.sandbox check --env-file .env
+.\.venv\Scripts\python.exe -m paysplit.sandbox migrate --env-file .env
+.\.venv\Scripts\python.exe -m paysplit.sandbox admin --env-file .env
+.\.venv\Scripts\python.exe -m paysplit.sandbox serve --env-file .env
+```
 
-- `reporting.py`: scoped history, summaries, ledger statements, CSV/PDF exports and successful-only receipts.
-- `administration.py`: separate admin provisioning and read models.
-- `reporting_api.py`: 16 new HTTP operations, including customer data export and admin inspection.
-- `schema.sql`: timestamps for new activity/journals, append-only audit, persistent in-app notifications and report view.
-- `api.py`: registers reporting routes, distinct optional administrator token mapping and no-store on v1 responses.
-- `reporting_demo.py`: reproducible end-to-end local fixture.
-- `tests/test_reporting.py`: 15 new tests; prior 96 retained.
+The configuration check verifies presence and basic formats only, not connectivity. Migration initializes the dedicated schema. Administrator creation is interactive and may send an actual verification email to the supplied address. Serve binds loopback at http://127.0.0.1:8000; use a separate terminal. OpenAPI available at /docs. Do not expose publicly before security review.
 
-## API
+Bounded worker pass, after configuring and validating the sandbox:
 
-Customer: `/v1/me/summary`, `/v1/transactions`, `/v1/transactions/{kind}/{reference}`, `/v1/transactions/{kind}/{reference}/receipt.pdf`, `/v1/statements/{format}`, `/v1/notifications`, PUT `/v1/notifications/{notification_id}/read`, `/v1/me/export`.
+```powershell
+.\.venv\Scripts\python.exe -m paysplit.sandbox tasks --env-file .env --limit 20
+```
 
-Admin: `/v1/admin/overview`, `/v1/admin/users`, `/v1/admin/users/{user_id}`, `/v1/admin/users/{user_id}/transactions`, `/v1/admin/salary-receipts`, `/v1/admin/audit`, `/v1/admin/dead-letters`, `/v1/admin/runs/{run_id}`.
+Processes signed inbox events using real test verification, schedules consented rules and prepares blocked outbound records. Does not initiate external transfers. Add --send-notices only to authorize actual SMTP sending. No scheduler is deployed. For hosted HTTPS use the platform's secret environment settings and uvicorn paysplit.api:app_from_env --factory --host 0.0.0.0 --port PORT with the provider-assigned numeric port. This is a startup instruction, not a claim of deployment.
 
-See `docs/openapi.local.json` for the provisional generated API contract. Older build guides and test results are preserved in `docs/`.
+## Validation and documentation
 
-## Limits
+- [Requirements and release gates](docs/RELEASE_READINESS.md)
+- [Payment architecture](docs/HEPAID_LEDGER.md)
+- [Outbound restrictions](docs/HEPAID_OUTBOUND.md)
+- [KYC onboarding](docs/KYC_ONBOARDING.md)
+- [Frontend](docs/WEB_INTERFACE.md)
+- [Reporting](docs/WALLET_REPORTING.md)
+- [Notifications and guided pay-ins](docs/NOTIFICATIONS_OPERATIONS.md)
 
-All monetary amounts are kobo. History lists requested versus successfully allocated amounts; skipped/waiting items are instructions rather than posted movements. Statements use sealed journal entries and UTC **recording** dates, not settlement dates. Pre-v0.5 rows have no recoverable timestamps; all-history reports include them, dated statements reject them rather than invent dates. Opening/closing totals are per user liability account, not platform-wide accounting totals. PDFs are plain local test documents, not bank statements. Audit triggers identify owner context/system, not verified human actors; successful admin reads are audited, not all failed access attempts. Admin detail lists at most 100 per collection; individual history is paginated. Full statements are synchronous and require future limits/pagination for scale. No historical notifications are invented. Notifications are persisted, not emailed. No fees, reversals, wallet withdrawals, live provider reference semantics or full personal-data export beyond existing local records. SQLite and conservative single monthly execution policy remain. Figma and canonical OpenAPI unavailable. See build guide for requirements coverage and defense.
+Run `python -m pip install -r requirements-dev.txt -r requirements-auth.txt -r requirements-postgres.txt`, then `python -m pytest -q` and `node --check web/app.js`. PostgreSQL integration requires PAY_SPLIT_TEST_DATABASE_URL pointing at a disposable test database; tests create and remove dedicated test schemas. All financial amounts use integer kobo. The old SQLite synthetic demo remains a separate local-only path; never treat it as actual provider evidence. See existing build documents for prior milestones.
