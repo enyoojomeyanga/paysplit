@@ -145,10 +145,13 @@ def create_app(store: Store, tokens: dict[str,str] | None = None, *, webhook=Non
     @app.exception_handler(sqlite3.OperationalError)
     async def database_error(request: Request, exc: sqlite3.OperationalError):
         return JSONResponse(status_code=503,content={'error':{'code':'DATABASE_UNAVAILABLE'}})
+    if auth is not None:
+        from .security import BoundedJSON
+        app.add_middleware(BoundedJSON)
     @app.get('/health')
     def health():
         with store.connect() as c: c.execute('SELECT 1').fetchone()
-        return {'status':'ok','environment':'local-development'}
+        return {'status':'ok','environment':'wallet-sandbox' if wallet_ledger is not None else 'local-development'}
     @app.get('/v1/me/balances',response_model=BalanceOut)
     def balances(user: User):
         with store.connect() as c:
