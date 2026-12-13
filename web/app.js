@@ -58,7 +58,30 @@ if(p==='Settings'){
  }
  return n;
 }
-if(p==='Admin overview'||p==='Users'){const r=await api('/admin/wallet-ledger/users');const n=card('Registered customers',el('p','Review verification, funding account status and confirmed salary receipts.'),table(['User','Eligibility','Funding account','Gross received'],r.map(x=>[button(x.id,async()=>{const d=await api('/admin/wallet-ledger/users/'+x.id);n.append(card('Customer summary',...Object.entries(d).filter(([k])=>k.endsWith('_minor')).map(([k,v])=>el('p',human(k.replace('_minor',''))+': '+money(v)))))},true),x.eligible?'Eligible':'Restricted',x.funding_account_bound?'Bound':'Not bound',money(x.gross_received_minor)])));n.append(el('p','Provider test pay-in is not enabled. No direct balance injection is available.',{class:'muted'}));return n}
+if(p==='Admin overview'||p==='Users'){
+ const n=el('div',null);
+ if(p==='Admin overview'){
+  const totals=await api('/admin/wallet-ledger/overview');
+  const grid=el('div',null,{class:'grid'});
+  for(const [label,value] of [['Registered customers',totals.registered],['Verified customers',totals.verified],['Unverified customers',totals.unverified],['Confirmed gross salary',money(totals.gross_received_minor)]])grid.append(card(label,el('div',value,{class:'metric'})));
+  n.append(grid);
+ }
+ const result=card('Registered customers');
+ const list=el('div',null);
+ let offset=0,search='';
+ async function load(){
+  const rows=await api('/admin/wallet-ledger/users?limit=20&offset='+offset+'&search='+encodeURIComponent(search));
+  list.replaceChildren(table(['User','Eligibility','Funding account','Gross received'],rows.map(x=>[button(x.id,async()=>{
+   const d=await api('/admin/wallet-ledger/users/'+x.id);
+   result.append(card('Customer summary',...Object.entries(d).filter(([k])=>k.endsWith('_minor')).map(([k,v])=>el('p',human(k.replace('_minor',''))+': '+money(v)))));
+  },true),x.eligible?'Eligible':'Restricted',x.funding_account_bound?'Bound':'Not bound',money(x.gross_received_minor)])));
+  const prev=button('Previous',async()=>{offset=Math.max(0,offset-20);await load()},true);
+  const next=button('Next',async()=>{offset+=20;await load()},true);
+  prev.disabled=offset===0;next.disabled=rows.length<20;
+  list.append(actions(prev,next));
+ }
+ result.append(form([['search','Search user reference','text',null,true]],'Search',async d=>{offset=0;search=d.search;await load()}),list,el('p','Provider test pay-in is not enabled. No direct balance injection is available.',{class:'muted'}));await load();n.append(result);return n;
+}
 const route={Events:'events',Reservations:'reservations',Outbound:'outbound'}[p];if(route){const r=await api('/admin/wallet-ledger/'+route);const cols=r.length?Object.keys(r[0]):['state'];return card(p,table(cols.map(human),r.map(x=>cols.map(k=>x[k]===null?'—':human(x[k])))))}return card('Unavailable',el('p','This view is not implemented.'))}
 logout.addEventListener('click',async()=>{try{await api('/auth/logout','POST')}catch{}finally{token='';identity=null;show('Sign in')}});
 show('Sign in');
