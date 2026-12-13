@@ -12,7 +12,10 @@ from urllib.request import (Request, build_opener, HTTPRedirectHandler,
                             HTTPSHandler, ProxyHandler)
 from uuid import uuid4
 from urllib.parse import urlencode
-from .hepaid_contract import TEST_BASE, validate_test_secret, verify_transaction_url
+from .hepaid_contract import (TEST_BASE, validate_test_secret, verify_transaction_url,
+                              validate_amount_minor, validate_checkout_url)
+from email_validator import validate_email, EmailNotValidError
+from uuid import UUID
 
 MAX_RESPONSE = 1024 * 1024
 
@@ -127,3 +130,121 @@ class HePaidHTTP:
         # A new key for every independent query prevents cached stale status.
         # No ledger posting is performed by this transport.
         return self._request('POST',verify_transaction_url(reference),key=uuid4().hex)
+
+    @staticmethod
+    def _reference(value):
+        # Restrict leading dots to avoid ambiguous path normalization.
+        if not isinstance(value,str) or not re.fullmatch(r'[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,99}',value):
+            raise ValueError('INVALID_PROVIDER_REFERENCE')
+        return value
+
+    @staticmethod
+    def _customer(email,name,external_id=None):
+        try:
+            normalized=validate_email(email,check_deliverability=False).normalized
+        except (EmailNotValidError,TypeError):
+            raise ValueError('INVALID_CUSTOMER_EMAIL') from None
+        if not isinstance(name,str) or not 1<=len(name.strip())<=100:
+            raise ValueError('INVALID_CUSTOMER_NAME')
+        result={'email':normalized,'name':name.strip()}
+        if external_id is not None:
+            result['externalId']=HePaidHTTP._reference(external_id)
+        return result
+
+    @staticmethod
+    def _identity(method,number):
+        if method not in ('BVN','NIN') or not isinstance(number,str) or not re.fullmatch(r'[0-9]{11}',number):
+            raise ValueError('INVALID_IDENTITY')
+        return {'type':{'BVN':'Bvn','NIN':'Nin'}[method],'number':number}
+
+    @staticmethod
+    def _page(page,page_size):
+        if type(page) is not int or not 1<=page<=999999999 or type(page_size) is not int or not 1<=page_size<=100:
+            raise ValueError('INVALID_PAGINATION')
+        return '?'+urlencode({'page':page,'pageSize':page_size})
+
+    @staticmethod
+    def _bound(data,reference):
+        if not isinstance(data,dict) or data.get('mode')!='Test' or data.get('currency')!='NGN' or data.get('reference')!=reference:
+            raise HePaidError('provider_evidence_mismatch')
+        return data
+
+    def create_checkout(self,*,reference,amount_minor,email,name,idempotency_key,description=None):
+        """Checkout only; deliberately not a salary receipt or admin pay-in."""
+        reference=self._reference(reference)
+        amount=validate_amount_minor(amount_minor)
+        body={'reference':reference,'amount':amount,'currency':'NGN',
+              'customer':self._customer(email,name),'channels':['Card','BankTransfer']}
+        if description is not None:
+            if not isinstance(description,str) or len(description)>500:
+                raise ValueError('INVALID_DESCRIPTION')
+            body['description']=description
+        data=self._bound(self._request('POST',TEST_BASE+'/transactions',key=idempotency_key,body=body),reference)
+        if data.get('status')!='Pending' or type(data.get('amount')) is not int or data['amount']!=amount:
+            raise HePaidError('provider_evidence_mismatch')
+        validate_checkout_url(data.get('checkoutUrl'))
+        return data
+
+    def _create_funding_account(self,kind,*,reference,email,name,external_id,method,number,idempotency_key):
+        reference=self._reference(reference)
+        if kind=='wallets':
+            try:
+                UUID(reference)
+            except ValueError:
+                pass
+            else:
+                raise ValueError('WALLET_REFERENCE_MUST_NOT_BE_UUID')
+        customer=self._customer(email,name,external_id)
+        body={'reference':reference,'customer':customer,'currency':'NGN',
+              'identity':self._identity(method,number)}
+        # Do not send customer.phone: that may invite/link a HePaid personal wallet
+        # and remove the application's withdrawal authority.
+        data=self._bound(self._request('POST',TEST_BASE+'/'+kind,key=idempotency_key,body=body),reference)
+        owner=data.get('customer')
+        if not isinstance(owner,dict) or owner.get('externalId')!=external_id:
+            raise HePaidError('provider_owner_mismatch')
+        if data.get('status')!='Active':
+            raise HePaidError('funding_account_not_active')
+        funding=data if kind=='virtual-accounts' else data.get('fundingAccount')
+        accounts=funding.get('accounts') if isinstance(funding,dict) else None
+        if not isinstance(accounts,list) or not accounts or any(
+            not isinstance(a,dict) or not isinstance(a.get('accountNumber'),str)
+            or not re.fullmatch(r'[0-9]{10}',a['accountNumber'])
+            or not all(isinstance(a.get(k),str) and a[k].strip() for k in ('bankName','accountName','bankCode'))
+            for a in accounts):
+            raise HePaidError('invalid_funding_account')
+        return data
+
+    def create_virtual_account(self,**kwargs):
+        """Transport only. Caller must enforce KYC, consent and ownership."""
+        return self._create_funding_account('virtual-accounts',**kwargs)
+
+    def create_wallet(self,**kwargs):
+        """Transport only. One provider wallet per customer/currency."""
+        return self._create_funding_account('wallets',**kwargs)
+
+    def virtual_account(self,reference):
+        reference=self._reference(reference)
+        return self._bound(self._request('GET',TEST_BASE+'/virtual-accounts/'+reference),reference)
+
+    def wallet(self,reference):
+        reference=self._reference(reference)
+        return self._bound(self._request('GET',TEST_BASE+'/wallets/'+reference),reference)
+
+    def virtual_accounts(self,page=1,page_size=25):
+        return self._request('GET',TEST_BASE+'/virtual-accounts'+self._page(page,page_size))
+
+    def wallets(self,page=1,page_size=25):
+        return self._request('GET',TEST_BASE+'/wallets'+self._page(page,page_size))
+
+    def account_credits(self,reference,page=1,page_size=25):
+        return self._request('GET',TEST_BASE+'/virtual-accounts/'+self._reference(reference)+'/transactions'+self._page(page,page_size))
+
+    def wallet_movements(self,reference,page=1,page_size=25):
+        return self._request('GET',TEST_BASE+'/wallets/'+self._reference(reference)+'/transactions'+self._page(page,page_size))
+
+    def wallet_credit(self,reference):
+        return self._request('GET',TEST_BASE+'/wallet-credits/'+self._reference(reference))
+
+    def wallet_credits(self,page=1,page_size=25):
+        return self._request('GET',TEST_BASE+'/wallet-credits'+self._page(page,page_size))
