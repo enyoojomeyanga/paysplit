@@ -104,6 +104,7 @@ class WalletLedger:
                 c.execute('INSERT INTO hp_credit VALUES (?,?,?,?,?,?,?,?,?,?)',(receipt,*values))
                 if evidence.available_credit_minor:
                     self.store._post(c,'hp-credit:'+receipt,'clearing','salary:'+user,evidence.available_credit_minor)
+            c.execute('INSERT OR IGNORE INTO notifications(user_id,event,reference) VALUES (?,?,?)',(user,'salary_received',receipt))
             self._event(c,event_id,'credit:'+receipt)
             return receipt
 
@@ -113,12 +114,41 @@ class WalletLedger:
             if old['effect']!=effect: raise DomainError('EVENT_CONFLICT')
         else: c.execute('INSERT INTO hp_applied_event VALUES (?,?)',(event_id,effect))
 
-    def start(self,user,receipt_id,fee_caps):
+    def _preview(self,c,user,receipt,rules,fee_caps):
+        import hashlib,json
+        from dataclasses import asdict
+        remaining=min(receipt['net'],self.store._balance(c,'salary:'+user))
+        available=remaining
+        rows=[]
+        for r in rules:
+            amount=r.requested(receipt['gross']); cap=fee_caps.get(r.destination) if r.kind=='beneficiary' else 0
+            status='skipped_zero' if amount==0 else 'skipped_fee_unapproved' if cap is None else 'skipped_insufficient' if amount+cap>remaining else 'planned'
+            rows.append({'destination_id':r.destination,'kind':r.kind,'requested_minor':amount,'fee_cap_minor':cap,'available_before_minor':remaining,'status':status})
+            if status=='planned': remaining-=amount+cap
+        revision=hashlib.sha256(json.dumps({'user':user,'receipt':receipt['id'],'available':available,'rules':[asdict(r) for r in rules],'caps':fee_caps},sort_keys=True,separators=(',',':')).encode()).hexdigest()
+        return {'receipt_id':receipt['id'],'gross_minor':receipt['gross'],'net_minor':receipt['net'],'available_minor':available,'remaining_minor':remaining,'rows':rows,'revision':revision}
+
+    def preview(self,user,receipt_id,fee_caps):
+        self._validate_caps(fee_caps)
+        with self.store.connect() as c:
+            c.execute('BEGIN')
+            self.store._eligible(c,user)
+            receipt=self.store._one(c,'SELECT * FROM hp_credit WHERE id=? AND user_id=?',(receipt_id,user))
+            if c.execute('SELECT 1 FROM hp_run WHERE user_id=? AND cycle=?',(user,receipt['cycle'])).fetchone(): raise DomainError('CYCLE_ALREADY_CLAIMED')
+            rules=self.store._active_rules(c,user)
+            if not rules: raise DomainError('NO_ACTIVE_RULES')
+            return self._preview(c,user,receipt,rules,fee_caps)
+
+    def _validate_caps(self,fee_caps):
+        if not isinstance(fee_caps,dict) or len(fee_caps)>100: raise DomainError('INVALID_FEE_CAPS')
+        for dest,cap in fee_caps.items():
+            self.store._identifier(dest); minor(cap,zero=True)
+
+    def start(self,user,receipt_id,fee_caps,*,expected_revision=None):
         """Trusted fee authorization snapshot, in kobo, by beneficiary destination.
         Missing fee authorization skips that rule. No external call occurs here.
         """
-        if not isinstance(fee_caps,dict): raise DomainError('INVALID_FEE_CAPS')
-        for cap in fee_caps.values(): minor(cap,zero=True)
+        self._validate_caps(fee_caps)
         with self.store.tx() as c:
             self.store._eligible(c,user)
             self._binding(c,user)
@@ -129,6 +159,8 @@ class WalletLedger:
                 return old['id']
             rules=self.store._active_rules(c,user)
             if not rules: raise DomainError('NO_ACTIVE_RULES')
+            if expected_revision is not None and self._preview(c,user,receipt,rules,fee_caps)['revision']!=expected_revision:
+                raise DomainError('PREVIEW_STALE')
             run=uuid4().hex
             c.execute('INSERT INTO hp_run VALUES (?,?,?,?)',(run,receipt_id,user,receipt['cycle']))
             for pos,r in enumerate(rules):
@@ -212,6 +244,7 @@ class WalletLedger:
             elif old!=status:
                 raise DomainError('TERMINAL_OUTCOME_CONFLICT')
             c.execute('UPDATE hp_allocation SET status=? WHERE id=?',(status,allocation_id))
+            c.execute('INSERT OR IGNORE INTO notifications(user_id,event,reference) VALUES (?,?,?)',(user,'hp_payout_'+status,allocation_id))
             self._event(c,event_id,'transfer:'+allocation_id)
             self._advance(c,a['run_id'])
             return status
