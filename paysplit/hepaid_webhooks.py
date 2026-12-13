@@ -1,6 +1,6 @@
 """HePaid's documented signature verification and durable sandbox event intake.
 
-No event-to-ledger mapping until event-specific schemas and fee rules are reviewed.
+Verified event intake; ledger posting remains disabled.
 """
 from dataclasses import dataclass
 from datetime import datetime
@@ -16,6 +16,7 @@ MAX_BODY=65536
 RELEVANT=frozenset({
     'payment.succeeded','payment.failed','virtual_account.credited',
     'wallet.credited','transfer.succeeded','transfer.failed','transfer.reversed',
+    'wallet.linked','wallet.link_declined','wallet.unlinked','refund.succeeded',
 })
 SCHEMA="""CREATE TABLE IF NOT EXISTS hepaid_inbox(
     event_id TEXT PRIMARY KEY,
