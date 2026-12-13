@@ -108,7 +108,15 @@ if(p==='Admin overview'||p==='Users'){
    const d=await api('/admin/wallet-ledger/users/'+x.id);
    const [history,configuration]=await Promise.all([api('/admin/wallet-ledger/users/'+x.id+'/transactions'),api('/admin/wallet-ledger/users/'+x.id+'/configuration')]);
    const details=card('Customer summary',...Object.entries(d).filter(([k])=>k.endsWith('_minor')).map(([k,v])=>el('p',human(k.replace('_minor',''))+': '+money(v))));
-   details.append(card('Destinations and rules',table(['Name','Category','Rule','Priority'],configuration.map(d=>[d.name,d.category,d.rule?human(d.rule.method):'None',d.rule?.priority]))),card('Recent activity',table(['Type','Actual','Status','Execution'],history.map(r=>[human(r.kind),money(r.actual_minor),human(r.status),r.run_id?button('Inspect',async()=>{const run=await api('/admin/wallet-ledger/runs/'+r.run_id);details.append(card('Execution '+human(run.status),table(['Priority','Destination','Requested','Status'],run.allocations.map(a=>[a.priority??'Not recorded',a.destination_id,money(a.requested),human(a.status)]))))},true):'—'])))));
+   const executions=history.map(r=>{
+    const inspect=r.run_id?button('Inspect',async()=>{
+     const run=await api('/admin/wallet-ledger/runs/'+r.run_id);
+     details.append(card('Execution '+human(run.status),table(['Priority','Destination','Requested','Status'],run.allocations.map(a=>[a.priority??'Not recorded',a.destination_id,money(a.requested),human(a.status)]))));
+    },true):'—';
+    return [human(r.kind),money(r.actual_minor),human(r.status),inspect];
+   });
+   details.append(card('Destinations and rules',table(['Name','Category','Rule','Priority'],configuration.map(d=>[d.name,d.category,d.rule?human(d.rule.method):'None',d.rule?.priority]))));
+   details.append(card('Recent activity',table(['Type','Actual','Status','Execution'],executions)));
    result.append(details);
   },true),x.eligible?'Eligible':'Restricted',x.funding_account_bound?'Bound':'Not bound',money(x.gross_received_minor)])));
   const prev=button('Previous',async()=>{offset=Math.max(0,offset-20);await load()},true);
