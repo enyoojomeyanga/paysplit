@@ -1,5 +1,8 @@
 """Customer and admin API for the segregated ledger; explicit sandbox injection."""
 from typing import Annotated,Literal
+from datetime import date
+from fastapi.responses import Response
+from . import wallet_reporting as wr
 from fastapi import Depends, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
@@ -108,18 +111,29 @@ def register_wallet_api(app,ledger,auth,principal,bearer):
     def run(run_id:PathId,user:User):
         return ledger.report(user,run_id)
     @app.get('/v1/wallet-ledger/transactions')
-    def transactions(user:User,limit:Limit=50,offset:Offset=0):
-        # Current transaction state; immutable journal statement remains separate.
+    def transactions(user:User,kind:Literal['salary','wallet','beneficiary']|None=None,
+                     status:Annotated[str|None,Query(max_length=40)]=None,
+                     destination:Annotated[str|None,Query(max_length=100)]=None,
+                     search:Annotated[str|None,Query(max_length=100)]=None,
+                     start:date|None=None,end:date|None=None,limit:Limit=50,offset:Offset=0):
         with store.connect() as c:
-            return [dict(x) for x in c.execute("""SELECT 'salary' AS kind,id AS reference,cycle,gross AS requested_minor,
-                 net AS actual_minor,fee-organization_fee AS charged_fee_minor,'successful' AS status
-                 FROM hp_credit WHERE user_id=?
-                 UNION ALL
-                 SELECT a.kind,a.id,r.cycle,a.requested,
-                   CASE WHEN a.status='successful' THEN a.requested ELSE 0 END,
-                   CASE WHEN a.status IN ('successful','reversed') THEN COALESCE(i.actual_fee,0) ELSE 0 END,a.status
-                 FROM hp_allocation a JOIN hp_run r ON r.id=a.run_id LEFT JOIN hp_intent i ON i.allocation_id=a.id
-                 WHERE r.user_id=? ORDER BY cycle DESC,kind,reference LIMIT ? OFFSET ?""",(user,user,limit,offset))]
+            c.execute('BEGIN')
+            return wr.history(c,user,kind=kind,status=status,destination=destination,search=search,start=start,end=end,limit=limit,offset=offset)
+
+    @app.get('/v1/wallet-ledger/transactions/{kind}/{reference}')
+    def transaction(kind:Literal['salary','wallet','beneficiary'],reference:PathId,user:User):
+        with store.connect() as c:
+            return wr.detail(c,user,kind,reference)
+
+    @app.get('/v1/wallet-ledger/transactions/{kind}/{reference}/receipt.pdf')
+    def receipt(kind:Literal['salary','wallet','beneficiary'],reference:PathId,user:User):
+        with store.connect() as c:
+            row=wr.detail(c,user,kind,reference)
+        if not row['receipt_available']:
+            raise HTTPException(409,'RECEIPT_NOT_AVAILABLE')
+        return Response(wr.receipt(row),media_type='application/pdf',
+                        headers={'Content-Disposition':'attachment; filename="paysplit-receipt.pdf"','Cache-Control':'no-store'})
+
     @app.get('/v1/admin/wallet-ledger/events')
     def events(admin:Admin,limit:Limit=50,offset:Offset=0):
         with store.tx() as c:
@@ -226,3 +240,40 @@ def register_wallet_api(app,ledger,auth,principal,bearer):
               FROM users u JOIN auth_identities a ON a.id=u.id WHERE a.role='customer'""").fetchone()
             gross=c.execute('SELECT COALESCE(SUM(gross),0) FROM hp_credit').fetchone()[0]
             return {**dict(totals),'gross_received_minor':gross}
+
+
+    @app.get('/v1/admin/wallet-ledger/users/{user_id}/transactions')
+    def admin_history(user_id:PathId,admin:Admin,kind:Literal['salary','wallet','beneficiary']|None=None,
+                      status:Annotated[str|None,Query(max_length=40)]=None,start:date|None=None,end:date|None=None,
+                      limit:Limit=50,offset:Offset=0):
+        with store.tx() as c:
+            check_admin(c,admin,'hp_customer_transactions_viewed',user_id)
+            store._one(c,'SELECT id FROM users WHERE id=?',(user_id,))
+            return wr.history(c,user_id,kind=kind,status=status,start=start,end=end,limit=limit,offset=offset)
+
+    @app.get('/v1/admin/wallet-ledger/salary-receipts')
+    def admin_salary(admin:Admin,user_id:Annotated[str|None,Query(max_length=100)]=None,
+                     cycle:Annotated[str|None,Query(max_length=7)]=None,limit:Limit=50,offset:Offset=0):
+        with store.tx() as c:
+            check_admin(c,admin,'hp_salary_receipts_viewed','platform')
+            sql='SELECT id,user_id,cycle,gross AS gross_minor,net AS net_minor,fee AS fee_minor,paid_at FROM hp_credit WHERE 1=1'
+            args=[]
+            if user_id is not None: sql+=' AND user_id=?'; args.append(user_id)
+            if cycle is not None: sql+=' AND cycle=?'; args.append(cycle)
+            return [dict(x) for x in c.execute(sql+' ORDER BY paid_at DESC,id LIMIT ? OFFSET ?',(*args,limit,offset))]
+
+    @app.get('/v1/admin/wallet-ledger/runs/{run_id}')
+    def admin_run(run_id:PathId,admin:Admin):
+        with store.tx() as c:
+            check_admin(c,admin,'hp_run_viewed',run_id)
+            user=store._one(c,'SELECT user_id FROM hp_run WHERE id=?',(run_id,))['user_id']
+        return ledger.report(user,run_id)
+
+    @app.get('/v1/admin/wallet-ledger/users/{user_id}/configuration')
+    def admin_configuration(user_id:PathId,admin:Admin):
+        with store.tx() as c:
+            check_admin(c,admin,'hp_user_configuration_viewed',user_id)
+            store._one(c,'SELECT id FROM users WHERE id=?',(user_id,))
+            ids=c.execute("""SELECT d.id FROM destinations d LEFT JOIN hp_destination_details m ON m.destination_id=d.id
+                WHERE d.user_id=? AND COALESCE(m.archived,0)=0 ORDER BY d.id LIMIT 100""",(user_id,)).fetchall()
+            return [config._detail(c,user_id,x['id']) for x in ids]

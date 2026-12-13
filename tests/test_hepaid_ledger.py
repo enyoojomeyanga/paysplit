@@ -336,13 +336,28 @@ def test_wallet_api_authentication_preview_and_reporting(env):
         run=started.json()['id']
         assert c.get('/v1/wallet-ledger/runs/'+run,headers=other).status_code==404
         assert c.get('/v1/wallet-ledger/summary',headers=headers).json()['wallet_balance_minor']==50000
-        assert len(c.get('/v1/wallet-ledger/transactions',headers=headers).json())==2
+        tx=c.get('/v1/wallet-ledger/transactions',headers=headers)
+        assert tx.status_code==200 and len(tx.json())==2
+        assert len(c.get('/v1/wallet-ledger/transactions?kind=salary',headers=headers).json())==1
+        path='/v1/wallet-ledger/transactions/salary/'+receipt
+        assert c.get(path,headers=headers).json()['actual_minor']==246250
+        assert c.get(path,headers=other).status_code==404
+        pdf=c.get(path+'/receipt.pdf',headers=headers)
+        assert pdf.status_code==200 and pdf.content.startswith(b'%PDF')
+        assert c.get(path+'/receipt.pdf',headers=other).status_code==404
+        assert c.get('/v1/statements/csv',headers=headers).status_code==200
+        assert c.get('/v1/statements/pdf',headers=headers).content.startswith(b'%PDF')
         assert c.get('/v1/admin/wallet-ledger/events',headers=headers).status_code==403
         auth.provision_admin('wallet-admin@example.com','Test','Admin',password)
         assert c.post('/v1/auth/verify-email',json={'token':mail.code}).status_code==200
         token=c.post('/v1/auth/login',json={'email':'wallet-admin@example.com','password':password}).json()['access_token']
         admin={'Authorization':'Bearer '+token}
         assert c.get('/v1/admin/wallet-ledger/events',headers=admin).status_code==200
+        assert len(c.get('/v1/admin/wallet-ledger/users/'+user+'/transactions',headers=admin).json())==2
+        assert c.get('/v1/admin/wallet-ledger/users/'+user+'/transactions',headers=headers).status_code==403
+        assert len(c.get('/v1/admin/wallet-ledger/salary-receipts?user_id='+user,headers=admin).json())==1
+        assert c.get('/v1/admin/wallet-ledger/runs/'+run,headers=admin).json()['status']=='successful'
+        assert c.get('/v1/admin/wallet-ledger/users/'+user+'/configuration',headers=admin).status_code==200
         directory=c.get('/v1/admin/wallet-ledger/users',headers=admin)
         assert directory.status_code==200
         assert any(r['id']==user and r['gross_received_minor']==250000 for r in directory.json())
@@ -570,3 +585,60 @@ def test_beneficiary_draft_and_masking(env):
     assert 'account_number' not in d['recipient']
     cfg.archive(USER,b['id'])
     assert cfg.list(USER,'beneficiary')==[]
+
+
+def test_wallet_history_snapshot_and_reversal(env):
+    from paysplit.wallet_reporting import history,detail,receipt
+    from paysplit.hepaid_outbound import Outbound
+    from paysplit.reporting import statement,as_csv,statement_pdf
+    store,ledger,_=env
+    Outbound(ledger).migrate()
+    run,aid,ref=prepare(env)
+    with store.connect() as c:
+        waiting=detail(c,USER,'beneficiary',aid)
+        assert waiting['status']=='reserved' and waiting['actual_minor']==0
+        assert not waiting['receipt_available']
+        assert waiting['priority']==1 and waiting['rule_value']==4000
+        assert waiting['rule_id']=='bank-rule'
+        with pytest.raises(DomainError): receipt(waiting)
+        assert history(c,'bob')==[]
+        with pytest.raises(DomainError): detail(c,'bob','beneficiary',aid)
+        assert len(history(c,USER,kind='salary'))==1
+        assert len(history(c,USER,destination='bank'))==1
+        assert len(history(c,USER,search='beneficiary transfer'))==1
+    store.save_rule(USER,'bank-rule','bank','fixed',1000,9,True)
+    ledger.outcome(transfer(env,ref,'Succeeded','success-event'),'success-event',USER,aid)
+    with store.connect() as c:
+        settled=detail(c,USER,'beneficiary',aid)
+        assert settled['status']=='successful' and settled['actual_minor']==100000
+        assert settled['charged_fee_minor']==2500
+        assert settled['priority']==1 and settled['rule_value']==4000
+        assert receipt(settled).startswith(b'%PDF')
+    ledger.outcome(transfer(env,ref,'Reversed','reverse-event'),'reverse-event',USER,aid)
+    with store.connect() as c:
+        row=detail(c,USER,'beneficiary',aid)
+        assert row['status']=='reversed' and row['actual_minor']==0
+        assert row['charged_fee_minor']==2500 and row['reversed_minor']==100000
+        assert len(history(c,USER,status='reversed'))==1
+        assert not row['receipt_available']
+        report=statement(c,USER)
+        assert report['closing_minor']=={'reserved:alice':0,'salary:alice':193750,'wallet:goal':50000}
+        assert as_csv(report).count('hp-reverse:'+aid)==1
+        assert statement_pdf(report).startswith(b'%PDF')
+    assert not ledger.verify()
+
+def test_wallet_history_dates_and_pagination(env):
+    from datetime import date
+    from paysplit.wallet_reporting import history
+    from paysplit.hepaid_outbound import Outbound
+    store,ledger,_=env
+    Outbound(ledger).migrate()
+    prepare(env)
+    with store.connect() as c:
+        rows=history(c,USER)
+        assert len(rows)==3
+        assert len(history(c,USER,limit=1))==1
+        assert history(c,USER,limit=1,offset=1)[0]['reference']!=rows[0]['reference']
+        assert history(c,USER,start=date(2099,1,1))==[]
+        with pytest.raises(DomainError,match='INVALID_PERIOD'):
+            history(c,USER,start=date(2028,1,1),end=date(2027,1,1))

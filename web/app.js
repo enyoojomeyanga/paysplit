@@ -15,7 +15,7 @@ function form(fields,submit,action){const f=el('form',null);for(const field of f
 function actions(...nodes){const d=el('div',null,{class:'actions'});d.append(...nodes);return d}
 function amount(v){if(!/^[0-9]+$/.test(v)||!Number.isSafeInteger(Number(v)))throw Error('Enter a whole number of kobo or basis points.');return Number(v)}
 const customerPages=['Overview','Onboarding','Wallets','Beneficiaries','Split rules','Run now','Transactions','Notifications','Settings'];
-const adminPages=['Admin overview','Users','Events','Reservations','Outbound','Settings'];
+const adminPages=['Admin overview','Users','Salary receipts','Events','Reservations','Outbound','Settings'];
 function show(next){page=next;const version=++generation;view.replaceChildren();say();heading.textContent=next;intro.textContent=identity?'Manage your PaySplit sandbox workspace.':'Securely access your PaySplit account.';nav.replaceChildren();nav.hidden=!identity;logout.hidden=!identity;if(identity){(identity.role==='admin'?adminPages:customerPages).forEach(p=>{const b=button(p,()=>show(p),true);if(p===page)b.setAttribute('aria-current','page');nav.append(b)})}document.querySelector('main').focus();render(next).then(node=>{if(version===generation&&node)view.replaceChildren(node)}).catch(e=>{if(version===generation)say(e.message,true)})}
 async function render(p){
 if(!identity){const switcher=actions(...['Sign in','Register','Verify email','Resend verification','Forgot password','Reset password'].filter(x=>x!==p).map(x=>button(x,()=>show(x),true)));const email=['email','Email address','email'],pass=['password','Password','password'],confirm=['confirm_password','Confirm password','password'],code=['token','Email verification or reset code'];let fields,route;
@@ -48,7 +48,40 @@ if(p==='Wallets'||p==='Beneficiaries'){
 }
 if(p==='Split rules'){const [ds,rs]=await Promise.all([api('/destinations'),api('/rules')]);const n=card('Allocation rules',table(['Destination','Method','Value','Priority','State'],rs.map(r=>[r.destination_id,r.method,r.method==='fixed'?money(r.value):r.value/100+'%',r.priority,r.active?'Active':'Draft'])));if(ds.length)n.append(form([['destination','Destination','select',ds.map(x=>[x.id,x.kind+' · '+x.id])],['method','Allocation method','select',[['fixed','Fixed amount (kobo)'],['percentage','Percentage (basis points; 100 = 1%)']]],['value','Value','number'],['priority','Priority (1–10)','number'],['active','Rule state','select',[['false','Draft'],['true','Active']]]],'Save rule',async d=>{await api('/destinations/'+d.destination+'/rule','PUT',{method:d.method,value:amount(d.value),priority:amount(d.priority),active:d.active==='true'});show(p)}));return n}
 if(p==='Run now'){const [receipts,rules,policy]=await Promise.all([api('/wallet-ledger/receipts'),api('/rules'),api('/wallet-ledger/automation')]);const destinations=await api('/destinations');const beneficiaries=rules.filter(r=>r.active&&destinations.some(d=>d.id===r.destination_id&&d.kind==='beneficiary'));const caps=beneficiaries.map(r=>['cap_'+r.destination_id,'Maximum fee (kobo) · '+r.destination_id,'number']);function capValues(d){return Object.fromEntries(beneficiaries.map(r=>[r.destination_id,amount(d['cap_'+r.destination_id])]))}const n=card('Automatic allocation',el('p',policy.enabled?'Enabled':'Disabled'),form(caps,'Authorize current rules',async d=>{await api('/wallet-ledger/automation','PUT',{fee_caps:capValues(d)});show(p)}),button('Disable automatic allocation',async()=>{await api('/wallet-ledger/automation','DELETE');show(p)},true));if(receipts.length)n.append(card('Manual run',form([['receipt_id','Confirmed salary','select',receipts.map(r=>[r.id,r.cycle+' · '+money(r.gross_minor)])],...caps],'Preview allocation',async d=>{const body={receipt_id:d.receipt_id,fee_caps:capValues(d)};const preview=await api('/wallet-ledger/preview','POST',body);n.append(card('Review before confirmation',el('p','Remaining after planned allocations: '+money(preview.remaining_minor)),table(['Destination','Requested','Fee cap','Status'],preview.rows.map(x=>[x.destination_id,money(x.requested_minor),money(x.fee_cap_minor),human(x.status)])),button('Confirm this allocation',async()=>{const run=await api('/wallet-ledger/runs','POST',{...body,revision:preview.revision});say('Run recorded: '+human(run.status));show('Transactions')})))})));else n.append(el('p','No confirmed salary receipts yet.'));return n}
-if(p==='Transactions'){const r=await api('/wallet-ledger/transactions');return card('Confirmed activity and execution status',table(['Type','Cycle','Requested','Actual','Fee','Status'],r.map(x=>[human(x.kind),x.cycle,money(x.requested_minor),money(x.actual_minor),money(x.charged_fee_minor),human(x.status)])))}
+if(p==='Transactions'){
+ const n=card('Transaction history',el('p','Dates filter UTC recording dates. Pending and reversed activity remains visible.'));
+ const result=el('div',null);let filters={},offset=0;
+ const download=async(path,name)=>{
+  const r=await fetch('/v1'+path,{headers:{Authorization:'Bearer '+token},cache:'no-store',redirect:'error'});
+  if(!r.ok)throw Error('Download unavailable.');
+  const url=URL.createObjectURL(await r.blob());
+  const link=el('a',null,{href:url,download:name});document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+ };
+ async function load(){
+  const q=new URLSearchParams({...filters,limit:20,offset});
+  const rows=await api('/wallet-ledger/transactions?'+q);
+  result.replaceChildren(table(['Transaction','Date recorded','Requested','Actual','Fee','Status'],rows.map(x=>[
+   button(x.description,async()=>{
+    const d=await api('/wallet-ledger/transactions/'+x.kind+'/'+x.reference);
+    const detail=card('Transaction details',...[
+      ['Reference',d.reference],['Source',d.source],['Destination',d.destination],['Recorded UTC',d.recorded_at],
+      ['Provider payment time',d.provider_paid_at],['Provider reference',d.provider_reference],
+      ['Requested',money(d.requested_minor)],['Actual',money(d.actual_minor)],['Charged fee',money(d.charged_fee_minor)],
+      ['Reversed principal',money(d.reversed_minor)],['Status',human(d.status)],['Reason',d.reason],
+      ['Split execution',d.run_id],['Rule',d.rule_id]
+    ].map(([k,v])=>el('p',k+': '+(v??'Not recorded'))));
+    if(d.receipt_available)detail.append(button('Download receipt (PDF)',()=>download('/wallet-ledger/transactions/'+d.kind+'/'+d.reference+'/receipt.pdf','paysplit-receipt.pdf')));
+    if(d.run_id)detail.append(button('Inspect split execution',async()=>{const r=await api('/wallet-ledger/runs/'+d.run_id);detail.append(card('Split breakdown',el('p','Status: '+human(r.status)),table(['Priority','Destination','Requested','Status'],r.allocations.map(a=>[a.priority??'Not recorded',a.destination_id,money(a.requested),human(a.status)]))))},true));
+    n.append(detail);
+   },true),x.recorded_at||'Unknown',money(x.requested_minor),money(x.actual_minor),money(x.charged_fee_minor),human(x.status)])));
+  const prev=button('Previous',async()=>{offset=Math.max(0,offset-20);await load()},true),next=button('Next',async()=>{offset+=20;await load()},true);
+  prev.disabled=offset===0;next.disabled=rows.length<20;result.append(actions(prev,next));
+ }
+ const destinations=await api('/destinations');
+ n.append(form([['kind','Transaction type','select',[['','All'],['salary','Salary'],['wallet','Savings allocation'],['beneficiary','Beneficiary transfer']],true],['status','Status','select',[['','All'],...['successful','reserved','waiting','failed','reversed','skipped_zero','skipped_insufficient','skipped_fee_unapproved'].map(v=>[v,human(v)])],true],['destination','Destination','select',[['','All'],...destinations.map(x=>[x.id,x.id])],true],['search','Search reference or description','text',null,true],['start','From date (UTC)','date',null,true],['end','To date (UTC)','date',null,true]],'Apply filters',async d=>{filters=Object.fromEntries(Object.entries(d).filter(([,v])=>v));offset=0;await load()}),result);
+ n.append(card('Account statement',el('p','Statements use posted journal entries, not the filtered activity list. Opening and closing balances include the selected period.'),form([['start','From date (UTC)','date',null,true],['end','To date (UTC)','date',null,true],['format','Format','select',[['csv','CSV'],['pdf','PDF']]]],'Download statement',async d=>{const q=new URLSearchParams(Object.fromEntries(Object.entries(d).filter(([k,v])=>k!=='format'&&v)));await download('/statements/'+d.format+'?'+q,'paysplit-statement.'+d.format)})));
+ await load();return n;
+}
 if(p==='Notifications'){const r=await api('/notifications');return card('Notifications',table(['Event','Time','State'],r.map(x=>[human(x.event),x.recorded_at,x.read_at?'Read':button('Mark read',async()=>{await api('/notifications/'+x.id+'/read','PUT');show(p)})])))}
 if(p==='Settings'){
  const n=card('Account',el('p',identity.email||identity.id),el('p','Role: '+identity.role),button('Request password reset',async()=>{if(!identity.email)throw Error('Email unavailable. Sign out and use forgot password.');await api('/auth/forgot-password','POST',{email:identity.email});say('Reset request accepted. Check your email.')}));
@@ -73,7 +106,18 @@ if(p==='Admin overview'||p==='Users'){
   const rows=await api('/admin/wallet-ledger/users?limit=20&offset='+offset+'&search='+encodeURIComponent(search));
   list.replaceChildren(table(['User','Eligibility','Funding account','Gross received'],rows.map(x=>[button(x.id,async()=>{
    const d=await api('/admin/wallet-ledger/users/'+x.id);
-   result.append(card('Customer summary',...Object.entries(d).filter(([k])=>k.endsWith('_minor')).map(([k,v])=>el('p',human(k.replace('_minor',''))+': '+money(v)))));
+   const [history,configuration]=await Promise.all([api('/admin/wallet-ledger/users/'+x.id+'/transactions'),api('/admin/wallet-ledger/users/'+x.id+'/configuration')]);
+   const details=card('Customer summary',...Object.entries(d).filter(([k])=>k.endsWith('_minor')).map(([k,v])=>el('p',human(k.replace('_minor',''))+': '+money(v))));
+   const executions=history.map(r=>{
+    const inspect=r.run_id?button('Inspect',async()=>{
+     const run=await api('/admin/wallet-ledger/runs/'+r.run_id);
+     details.append(card('Execution '+human(run.status),table(['Priority','Destination','Requested','Status'],run.allocations.map(a=>[a.priority??'Not recorded',a.destination_id,money(a.requested),human(a.status)]))));
+    },true):'—';
+    return [human(r.kind),money(r.actual_minor),human(r.status),inspect];
+   });
+   details.append(card('Destinations and rules',table(['Name','Category','Rule','Priority'],configuration.map(d=>[d.name,d.category,d.rule?human(d.rule.method):'None',d.rule?.priority]))));
+   details.append(card('Recent activity',table(['Type','Actual','Status','Execution'],executions)));
+   result.append(details);
   },true),x.eligible?'Eligible':'Restricted',x.funding_account_bound?'Bound':'Not bound',money(x.gross_received_minor)])));
   const prev=button('Previous',async()=>{offset=Math.max(0,offset-20);await load()},true);
   const next=button('Next',async()=>{offset+=20;await load()},true);
@@ -81,6 +125,11 @@ if(p==='Admin overview'||p==='Users'){
   list.append(actions(prev,next));
  }
  result.append(form([['search','Search user reference','text',null,true]],'Search',async d=>{offset=0;search=d.search;await load()}),list,el('p','Provider test pay-in is not enabled. No direct balance injection is available.',{class:'muted'}));await load();n.append(result);return n;
+}
+if(p==='Salary receipts'){
+ const n=card('Confirmed salary receipts'),list=el('div',null);let offset=0,filter={};
+ async function load(){const q=new URLSearchParams({...filter,limit:20,offset});const rows=await api('/admin/wallet-ledger/salary-receipts?'+q);list.replaceChildren(table(['User','Cycle','Gross','Net','Fee','Paid at'],rows.map(r=>[r.user_id,r.cycle,money(r.gross_minor),money(r.net_minor),money(r.fee_minor),r.paid_at])));const prev=button('Previous',async()=>{offset=Math.max(0,offset-20);await load()},true),next=button('Next',async()=>{offset+=20;await load()},true);prev.disabled=offset===0;next.disabled=rows.length<20;list.append(actions(prev,next))}
+ n.append(form([['user_id','User reference','text',null,true],['cycle','Salary cycle (YYYY-MM)','text',null,true]],'Filter',async d=>{filter=Object.fromEntries(Object.entries(d).filter(([,v])=>v));offset=0;await load()}),list);await load();return n
 }
 const route={Events:'events',Reservations:'reservations',Outbound:'outbound'}[p];if(route){const r=await api('/admin/wallet-ledger/'+route);const cols=r.length?Object.keys(r[0]):['state'];return card(p,table(cols.map(human),r.map(x=>cols.map(k=>x[k]===null?'—':human(x[k])))))}return card('Unavailable',el('p','This view is not implemented.'))}
 logout.addEventListener('click',async()=>{try{await api('/auth/logout','POST')}catch{}finally{token='';identity=null;show('Sign in')}});
