@@ -19,6 +19,9 @@ SCHEMA=(
  user_id TEXT PRIMARY KEY REFERENCES hp_wallet_binding(user_id),
  snapshot TEXT NOT NULL, fee_caps TEXT NOT NULL, effective_at TEXT NOT NULL,
  enabled BIGINT NOT NULL CHECK(enabled IN (0,1)))""",
+"""CREATE TABLE IF NOT EXISTS hp_run_consent(
+ run_id TEXT PRIMARY KEY REFERENCES hp_run(id), mode TEXT NOT NULL CHECK(mode IN ('manual','automatic')),
+ policy_effective_at TEXT)""",
 )
 
 class Authorizations:
@@ -101,6 +104,23 @@ class Authorizations:
             c.execute('UPDATE hp_auto_policy SET enabled=0 WHERE user_id=?',(user,))
             audit(c,'customer',user,'hp_automation_disabled',user)
 
+    def manual_start(self,user,receipt,caps,revision):
+        self.ledger._validate_caps(caps)
+        with self.store.tx() as c:
+            self.store._eligible(c,user)
+            rules=self.store._active_rules(c,user)
+            destinations={r.destination for r in rules if r.kind=='beneficiary'}
+            if not set(caps)<=destinations:
+                raise DomainError('INVALID_FEE_CAPS')
+            for dest in caps:
+                self.store._one(c,'SELECT destination_id FROM hp_recipient WHERE user_id=? AND destination_id=? AND approved=1',(user,dest))
+            old=c.execute('SELECT id FROM hp_run WHERE receipt_id=? AND user_id=?',(receipt,user)).fetchone()
+            if old:
+                return old['id']
+            run=self.ledger._start(c,user,receipt,caps,expected_revision=revision)
+            c.execute("INSERT INTO hp_run_consent VALUES (?,'manual',NULL)",(run,))
+            return run
+
     def schedule(self,limit=20):
         """Opt-in prospective receipts only; atomic rule/consent recheck and start."""
         if type(limit) is not int or not 1<=limit<=100: raise ValueError('Invalid limit')
@@ -130,5 +150,7 @@ class Authorizations:
                     continue
                 receipt=self.store._one(c,'SELECT * FROM hp_credit WHERE id=? AND user_id=?',(row['id'],user))
                 if c.execute('SELECT 1 FROM hp_run WHERE user_id=? AND cycle=?',(user,receipt['cycle'])).fetchone(): continue
-                runs.append(self.ledger._start(c,user,row['id'],caps))
+                run=self.ledger._start(c,user,row['id'],caps)
+                c.execute("INSERT INTO hp_run_consent VALUES (?,'automatic',?)",(run,p['effective_at']))
+                runs.append(run)
         return runs
