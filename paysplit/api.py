@@ -86,11 +86,16 @@ class PreviewOut(BaseModel):
 
 bearer = HTTPBearer(auto_error=False)
 
-def create_app(store: Store, tokens: dict[str,str], *, webhook=None, admin_tokens=None) -> FastAPI:
-    if not tokens or any(not isinstance(t,str) or len(t)<32 or not t.isascii() or any(ch.isspace() for ch in t) or not isinstance(u,str) for t,u in tokens.items()):
+def create_app(store: Store, tokens: dict[str,str] | None = None, *, webhook=None, admin_tokens=None, auth=None) -> FastAPI:
+    tokens = tokens or {}
+    if auth is not None and (tokens or admin_tokens or webhook is not None or auth.store is not store):
+        raise ValueError('Real authentication cannot coexist with fixture credentials or webhooks')
+    if auth is not None:
+        auth.migrate()
+    if (auth is None and not tokens) or any(not isinstance(t,str) or len(t)<32 or not t.isascii() or any(ch.isspace() for ch in t) or not isinstance(u,str) for t,u in tokens.items()):
         raise ValueError('Local token mapping required; tokens must be at least 32 ASCII characters')
     tokens=dict(tokens)
-    app=FastAPI(title='PaySplit local development API',version='0.5.0',description='LOCAL ONLY. Static development credentials; optional synthetic webhook contract; no real KYC or payments.')
+    app=FastAPI(title='PaySplit sandbox API' if auth else 'PaySplit local development API',version='0.6.0' if auth else '0.5.0',description='Real credential mode; financial provider integrations pending.' if auth else 'LOCAL ONLY. Static development credentials; optional synthetic webhook contract; no real KYC or payments.')
     @app.middleware('http')
     async def no_sensitive_cache(request: Request, call_next):
         response=await call_next(request)
@@ -99,6 +104,8 @@ def create_app(store: Store, tokens: dict[str,str], *, webhook=None, admin_token
         return response
     def principal(credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]) -> str:
         token=credentials.credentials if credentials else ''
+        if auth is not None:
+            return auth.resolve(token,'customer')['id']
         if token.isascii():
             for expected,user in tokens.items():
                 if secrets.compare_digest(token,expected):
@@ -194,11 +201,24 @@ def create_app(store: Store, tokens: dict[str,str], *, webhook=None, admin_token
             except WebhookError as exc:
                 return JSONResponse(status_code=exc.status,content={'error':{'code':exc.code}})
     from .reporting_api import register_reporting
-    register_reporting(app,store,principal,bearer,tokens,admin_tokens or {})
+    register_reporting(app,store,principal,bearer,tokens,admin_tokens or {},auth=auth)
+    if auth is not None:
+        from .auth_api import register_auth
+        register_auth(app,auth,bearer)
     return app
 
 def app_from_env():
     """Uvicorn factory; fails closed unless explicitly enabled for local development."""
+    if os.environ.get('PAYSPLIT_AUTH_MODE')=='smtp':
+        from .auth import Auth
+        from .mailer import SMTPMailer
+        from .postgres import PostgresStore
+        if os.environ.get('PAYSPLIT_LOCAL_ONLY')=='1' or os.environ.get('PAYSPLIT_DEV_TOKENS'):
+            raise RuntimeError('Fixture configuration prohibited in credential mode')
+        store=PostgresStore(os.environ['DATABASE_URL'],os.environ.get('PAYSPLIT_DB_SCHEMA','paysplit'))
+        if store.health()!=1:
+            raise RuntimeError('Run PostgreSQL migration before starting')
+        return create_app(store,auth=Auth(store,SMTPMailer.from_env()))
     if os.environ.get('PAYSPLIT_LOCAL_ONLY')!='1':
         raise RuntimeError('Local development flag required; do not deploy this API publicly')
     return create_app(Store(os.environ['PAYSPLIT_DB']),json.loads(os.environ['PAYSPLIT_DEV_TOKENS']))
