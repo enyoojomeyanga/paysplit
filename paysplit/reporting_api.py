@@ -18,13 +18,15 @@ Search=Annotated[str|None,Query(max_length=100)]
 Cycle=Annotated[str|None,Query(pattern=r'^\d{4}-(0[1-9]|1[0-2])$')]
 
 
-def register_reporting(app,store,principal,bearer,customer_tokens,admin_tokens):
+def register_reporting(app,store,principal,bearer,customer_tokens,admin_tokens,*,auth=None):
     if not isinstance(admin_tokens,dict) or any(not isinstance(t,str) or len(t)<32 or not t.isascii() or any(ch.isspace() for ch in t) or not isinstance(u,str) for t,u in admin_tokens.items()) or set(admin_tokens)&set(customer_tokens):
         raise ValueError('Invalid or overlapping local administrator credentials')
     admin_tokens=dict(admin_tokens)
     User=Annotated[str,Depends(principal)]
     def administrator(credentials: Annotated[HTTPAuthorizationCredentials|None,Depends(bearer)]):
         token=credentials.credentials if credentials else ''
+        if auth is not None:
+            return auth.resolve(token,'admin')['id']
         if token.isascii():
             for expected,admin in admin_tokens.items():
                 if secrets.compare_digest(token,expected):
