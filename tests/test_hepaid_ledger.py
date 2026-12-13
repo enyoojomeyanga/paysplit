@@ -479,3 +479,94 @@ def test_no_retroactive_auto_run(env):
     ledger.credit(incoming(env),'credit-event',USER)
     authz.enable(USER,{'bank':3000})
     assert authz.schedule()==[]
+
+
+def configuration(env):
+    from paysplit.hepaid_outbound import Outbound
+    from paysplit.configuration import Configuration
+    from datetime import datetime,timezone
+    store,ledger,_=env
+    Outbound(ledger).migrate()
+    cfg=Configuration(ledger,clock=lambda:datetime(2028,2,15,tzinfo=timezone.utc))
+    cfg.migrate()
+    return cfg
+
+def test_named_wallet_and_target_update(env):
+    store,ledger,_=env
+    cfg=configuration(env)
+    w=cfg.create(USER,'wallet','Rent reserve','Rent',100000,'Monthly rent')
+    assert w['balance_minor']==0 and w['progress_basis_points']==0
+    assert w['name']=='Rent reserve'
+    assert cfg.update(USER,w['id'],'Rent reserve','Rent',None)['progress_basis_points'] is None
+    for kwargs in ({'target':0},{'target':True},{'category':'Family'}):
+        fields=dict(name='Goal',category='Savings',target=100)
+        fields.update(kwargs)
+        with pytest.raises(DomainError): cfg.create(USER,'wallet',**fields)
+    with pytest.raises(DomainError): cfg.detail('bob',w['id'])
+    with pytest.raises(DomainError): cfg.update('bob',w['id'],'Other','Rent')
+    assert len(cfg.list(USER,'wallet'))==1
+    assert cfg.list('bob','wallet')==[]
+
+def test_archive_keeps_history_and_blocks_rules(env):
+    store,ledger,_=env
+    cfg=configuration(env)
+    w=cfg.create(USER,'wallet','Unused','Savings')
+    store.save_rule(USER,'unused-rule',w['id'],'fixed',100,1,True)
+    cfg.archive(USER,w['id']); cfg.archive(USER,w['id'])
+    assert cfg.list(USER,'wallet')==[]
+    with pytest.raises(DomainError): cfg.detail(USER,w['id'])
+    with pytest.raises(sqlite3.IntegrityError):
+        store.save_rule(USER,'unused-rule',w['id'],'fixed',100,1,True)
+    with store.connect() as c:
+        assert c.execute('SELECT count(*) FROM destinations WHERE id=?',(w['id'],)).fetchone()[0]==1
+        assert c.execute('SELECT active FROM rules WHERE id=?',('unused-rule',)).fetchone()[0]==0
+    assert not ledger.verify()
+
+def test_archive_blocked_for_pending_and_nonzero_wallet(env):
+    store,ledger,_=env
+    cfg=configuration(env)
+    run,aid,ref=prepare(env)
+    with pytest.raises(DomainError,match='PENDING_DESTINATION_ACTIVITY'):
+        cfg.archive(USER,'bank')
+    with pytest.raises(DomainError,match='PENDING_DESTINATION_ACTIVITY'):
+        cfg.archive(USER,'goal')
+    ledger.outcome(transfer(env,ref,'Succeeded','success-event'),'success-event',USER,aid)
+    with pytest.raises(DomainError,match='NONZERO_WALLET'):
+        cfg.archive(USER,'goal')
+    d=cfg.update(USER,'goal','Savings goal','Savings',100000)
+    assert d['balance_minor']==50000 and d['allocated_minor']==50000 and d['progress_basis_points']==5000
+    cfg.archive(USER,'bank')
+    assert len(ledger.report(USER,run)['allocations'])==2
+    assert not ledger.verify()
+
+def test_expected_salary_dates_do_not_create_receipts(env):
+    store,ledger,_=env
+    cfg=configuration(env)
+    assert cfg.preferences(USER)['salary_day'] is None
+    result=cfg.set_preferences(USER,31,False)
+    assert result['next_expected_salary_date']=='2028-02-29'
+    assert result['next_expected_split_date']=='2028-02-29'
+    assert result['estimate_only'] and result['mandatory_notices_enabled']
+    assert not result['optional_reminders']
+    for day in (0,32,True):
+        with pytest.raises(DomainError): cfg.set_preferences(USER,day,True)
+    with store.connect() as c:
+        assert c.execute('SELECT count(*) FROM hp_credit').fetchone()[0]==0
+        assert c.execute('SELECT count(*) FROM hp_run').fetchone()[0]==0
+
+def test_beneficiary_draft_and_masking(env):
+    from paysplit.hepaid_authorizations import Authorizations
+    store,ledger,_=env
+    cfg=configuration(env)
+    b=cfg.create(USER,'beneficiary','Family support','Family',narration='Monthly help')
+    assert b['recipient'] is None and 'balance_minor' not in b
+    authz=Authorizations(ledger)
+    client=Mock(); client.resolve_bank_account.return_value=RECIPIENT
+    authz.resolve(client,USER,b['id'],'058','0000000001')
+    authz.approve(USER,b['id'],'058','0000000001','Sandbox Recipient')
+    d=cfg.detail(USER,b['id'])
+    assert d['recipient']['account_number_masked']=='******0001'
+    assert d['recipient']['approved']
+    assert 'account_number' not in d['recipient']
+    cfg.archive(USER,b['id'])
+    assert cfg.list(USER,'beneficiary')==[]

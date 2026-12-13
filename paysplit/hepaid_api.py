@@ -1,5 +1,5 @@
 """Customer and admin API for the segregated ledger; explicit sandbox injection."""
-from typing import Annotated
+from typing import Annotated,Literal
 from fastapi import Depends, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
@@ -29,6 +29,22 @@ class AutoPolicy(BaseModel):
 class Run(Preview):
     revision:Annotated[str,Field(pattern=r'^[a-f0-9]{64}$')]
 
+class DestinationDetails(BaseModel):
+    model_config=ConfigDict(extra='forbid',strict=True)
+    name:Annotated[str,Field(min_length=1,max_length=80)]
+    category:Annotated[str,Field(min_length=1,max_length=30)]
+    target:Annotated[int,Field(strict=True,ge=1,le=MAX_MINOR)]|None=None
+    description:Annotated[str,Field(max_length=500)]=''
+    narration:Annotated[str,Field(max_length=100)]=''
+
+class NewDestination(DestinationDetails):
+    kind:Literal['wallet','beneficiary']
+
+class Preferences(BaseModel):
+    model_config=ConfigDict(extra='forbid',strict=True)
+    salary_day:Annotated[int,Field(strict=True,ge=1,le=31)]
+    optional_reminders:bool
+
 def summary(c,ledger,user):
     store=ledger.store
     eligible=bool(store._one(c,'SELECT eligible FROM users WHERE id=?',(user,))['eligible'])
@@ -55,6 +71,8 @@ def register_wallet_api(app,ledger,auth,principal,bearer):
     from .hepaid_outbound import Outbound
     authorizations=Authorizations(ledger)
     Outbound(ledger).migrate()
+    from .configuration import Configuration
+    config=Configuration(ledger); config.migrate()
     from .hepaid_worker import SCHEMA
     with store.tx() as c: c.execute(SCHEMA)
     User=Annotated[str,Depends(principal)]
@@ -167,3 +185,44 @@ def register_wallet_api(app,ledger,auth,principal,bearer):
                 COALESCE((SELECT SUM(s.gross) FROM hp_credit s WHERE s.user_id=u.id),0) AS gross_received_minor
                 FROM users u WHERE instr(lower(u.id),lower(?))>0 OR ?=''
                 ORDER BY u.id LIMIT ? OFFSET ?""",(search,search,limit,offset))]
+
+
+    @app.get('/v1/wallet-ledger/destinations')
+    def destination_list(user:User,kind:Literal['wallet','beneficiary'],limit:Limit=50,offset:Offset=0):
+        return config.list(user,kind,limit,offset)
+
+    @app.post('/v1/wallet-ledger/destinations',status_code=201)
+    def create_destination(body:NewDestination,user:User):
+        return config.create(user,**body.model_dump())
+
+    @app.get('/v1/wallet-ledger/destinations/{destination_id}')
+    def destination_details(destination_id:PathId,user:User):
+        return config.detail(user,destination_id)
+
+    @app.put('/v1/wallet-ledger/destinations/{destination_id}')
+    def edit_destination(destination_id:PathId,body:DestinationDetails,user:User):
+        return config.update(user,destination_id,**body.model_dump())
+
+    @app.delete('/v1/wallet-ledger/destinations/{destination_id}')
+    def archive_destination(destination_id:PathId,user:User):
+        config.archive(user,destination_id)
+        return {'archived':True}
+
+    @app.get('/v1/wallet-ledger/preferences')
+    def preferences(user:User):
+        return config.preferences(user)
+
+    @app.put('/v1/wallet-ledger/preferences')
+    def save_preferences(body:Preferences,user:User):
+        return config.set_preferences(user,body.salary_day,body.optional_reminders)
+
+    @app.get('/v1/admin/wallet-ledger/overview')
+    def overview(admin:Admin):
+        with store.tx() as c:
+            check_admin(c,admin,'hp_overview_viewed','platform')
+            totals=c.execute("""SELECT COUNT(*) AS registered,
+              COALESCE(SUM(CASE WHEN u.eligible=1 THEN 1 ELSE 0 END),0) AS verified,
+              COALESCE(SUM(CASE WHEN u.eligible=0 THEN 1 ELSE 0 END),0) AS unverified
+              FROM users u JOIN auth_identities a ON a.id=u.id WHERE a.role='customer'""").fetchone()
+            gross=c.execute('SELECT COALESCE(SUM(gross),0) FROM hp_credit').fetchone()[0]
+            return {**dict(totals),'gross_received_minor':gross}

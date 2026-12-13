@@ -1,0 +1,14 @@
+# PRD configuration extension
+
+PRD FR-08 through FR-13, FR-24/25 and FR-30 partial implementation. Uses the existing wallet-mode ledger and authentication, not additional provider accounts for savings goals.
+
+- Wallets support required name/category, optional positive target and description. Zero starting balance; target progress derives from ledger balance, never changes available funds. Edit/remove target; show linked rule, total allocated, waiting allocations and recent activity.
+- Beneficiary name/category/narration and masked resolved account details. Drafts are explicitly incomplete until independently resolved and approved. Bank-name display, public bank directory and external lookup remain pending; no account verification is fabricated and no bank details change in place. Critical recipient changes require a new destination. Beneficiaries have no internal wallet balance.
+- Archive, not delete: preserve destination, rules, transactions and journals; disable rule and automatic consent. Reject removal if nonzero wallet or waiting/reserved allocation; a database trigger prohibits subsequent rule insert/update on archived destinations. Legacy current lists omit archived destinations in wallet mode. Older nameless destinations can be given details. No physical deletion.
+- Expected salary day 1–31 clamps to last day of month in WAT. Next expected salary/split are estimates only, never generate receipts/runs. Optional reminder preference saved, mandatory notices remain enabled. Delivery of optional reminders and financial email notifications not yet configured.
+- Admin overview shows customer counts and confirmed gross salary, paginated ID search and financial summary. Not complete administrator detail or pay-in.
+- Same-origin API and UI for details, edit, removal and preferences; strict request validation and authenticated ownership.
+
+Tests use synthetic signed event fixtures and disposable SQLite/PostgreSQL. New configuration cases check ownership, targets, category validation, pending and nonzero archival restrictions, historical preservation, expected leap-year dates and no date-triggered execution, masked beneficiary data. No external provider calls.
+
+Remaining: completed beneficiary bank lookup and bank-name display, save-and-create-rule shortcut, rule metadata/review polish, wallet return (conditional), full transaction detail/receipt/filter/export, full profile changes and email delivery, admin detail and pay-in, provider activation, real sandbox integration, Figma, browser interaction/accessibility validation. No external service or fee incurred.
