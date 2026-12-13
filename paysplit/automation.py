@@ -32,7 +32,7 @@ class LocalFixtureProvider:
         self.store = store
         with store.tx() as c:
             c.execute('''CREATE TABLE IF NOT EXISTS local_provider_results(
-                       key TEXT PRIMARY KEY, destination TEXT NOT NULL, amount INTEGER NOT NULL,
+                       key TEXT PRIMARY KEY, destination TEXT NOT NULL, amount BIGINT NOT NULL,
                        reference TEXT NOT NULL UNIQUE)''')
 
     def dispatch(self, job: Job) -> Outcome:
