@@ -50,9 +50,9 @@ class WalletLedger:
             for ddl in SCHEMA: c.execute(ddl)
             # Block the legacy receipt and collection paths for bound customers.
             if hasattr(self.store,'schema'):
-                c.execute("""CREATE OR REPLACE FUNCTION hp_reject_legacy() RETURNS trigger LANGUAGE plpgsql AS $
+                c.execute("""CREATE OR REPLACE FUNCTION hp_reject_legacy() RETURNS trigger LANGUAGE plpgsql AS $hp$
                 BEGIN IF EXISTS(SELECT 1 FROM hp_wallet_binding WHERE user_id=NEW.user_id) THEN
-                  RAISE EXCEPTION 'legacy path prohibited' USING ERRCODE='23514'; END IF; RETURN NEW; END; $""")
+                  RAISE EXCEPTION 'legacy path prohibited' USING ERRCODE='23514'; END IF; RETURN NEW; END; $hp$""")
                 for table in ('salary_receipts','collection_bindings'):
                     c.execute('DROP TRIGGER IF EXISTS hp_no_legacy ON '+table)
                     c.execute('CREATE TRIGGER hp_no_legacy BEFORE INSERT ON '+table+' FOR EACH ROW EXECUTE FUNCTION hp_reject_legacy()')
