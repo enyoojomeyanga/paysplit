@@ -4,7 +4,7 @@ services:
     name: paysplit-sandbox
     runtime: python
     plan: free
-    autoDeployTrigger: off
+    autoDeployTrigger: 'off'
     buildCommand: python -m pip install -r requirements-sandbox.txt
     startCommand: python -m paysplit.hosted
     healthCheckPath: /health
