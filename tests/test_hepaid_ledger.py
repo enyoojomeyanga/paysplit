@@ -200,3 +200,75 @@ def test_legacy_and_cross_user_paths_blocked(env):
     c=transfer(env,ref,'Succeeded','success-event',sourceWallet='other-wallet')
     with pytest.raises(HePaidError): ledger.outcome(c,'success-event',USER,aid)
     assert not ledger.verify()
+
+
+def test_preview_revision_and_fee_authorization(env):
+    store,ledger,_=env
+    rules(store)
+    receipt=ledger.credit(incoming(env),'credit-event',USER)
+    preview=ledger.preview(USER,receipt,{'bank':3000})
+    assert preview['rows'][0]['requested_minor']==100000
+    assert preview['remaining_minor']==93250
+    with pytest.raises(DomainError,match='PREVIEW_STALE'):
+        ledger.start(USER,receipt,{'bank':2000},expected_revision=preview['revision'])
+    store.save_rule(USER,'goal-rule','goal','fixed',40000,2,True)
+    with pytest.raises(DomainError,match='PREVIEW_STALE'):
+        ledger.start(USER,receipt,{'bank':3000},expected_revision=preview['revision'])
+    updated=ledger.preview(USER,receipt,{'bank':3000})
+    run=ledger.start(USER,receipt,{'bank':3000},expected_revision=updated['revision'])
+    assert ledger.report(USER,run)['balances']['reserved:alice']==103000
+
+def test_event_worker_credit_and_unknown_review(env):
+    from paysplit.hepaid_worker import EventWorker
+    store,ledger,inbox=env
+    c=incoming(env)
+    worker=EventWorker(ledger,c,clock=lambda:NOW); worker.migrate()
+    assert worker.work_once()
+    assert not worker.work_once()
+    with store.connect() as db:
+        assert db.execute('SELECT state FROM hp_event_work').fetchone()[0]=='done'
+        assert db.execute('SELECT count(*) FROM hp_credit').fetchone()[0]==1
+    signed(inbox,'unknown-event','wallet.linked',{})
+    assert worker.work_once()
+    with store.connect() as db:
+        assert db.execute("SELECT state FROM hp_event_work WHERE event_id='unknown-event'").fetchone()[0]=='review'
+    assert not ledger.verify()
+
+def test_worker_retry_and_lease_fencing(env):
+    from paysplit.hepaid_worker import EventWorker
+    store,ledger,_=env
+    c=incoming(env); now=[NOW]
+    c.verify.side_effect=HePaidError('transport_outcome_unknown')
+    worker=EventWorker(ledger,c,clock=lambda:now[0],lease_seconds=5,max_attempts=3)
+    worker.migrate()
+    assert worker.work_once()
+    assert not worker.work_once()
+    now[0]+=2
+    first=worker.claim()
+    assert first is not None
+    now[0]+=6
+    second=worker.claim()
+    assert second is not None and second[1]!=first[1]
+    assert not worker.finish(first,'done')
+    c.verify.side_effect=None
+    worker.process(second[0])
+    assert worker.finish(second,'done')
+    assert not worker.work_once()
+    assert not ledger.verify()
+
+def test_worker_transfer_settlement_and_review(env):
+    from paysplit.hepaid_worker import EventWorker
+    store,ledger,_=env
+    run,aid,ref=prepare(env)
+    c=transfer(env,ref,'Succeeded','success-event')
+    worker=EventWorker(ledger,c,clock=lambda:NOW)
+    worker.migrate()
+    # Existing credit was already posted directly; its review can be repeated safely.
+    # Use its independent provider response for this first inbox event.
+    original=incoming(env)
+    c.wallet.return_value=original.wallet.return_value
+    c.verify.return_value=original.verify.return_value
+    assert worker.work_once()
+    assert worker.work_once()
+    assert ledger.report(USER,run)['status']=='successful'
+    assert not ledger.verify()
