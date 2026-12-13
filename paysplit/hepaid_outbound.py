@@ -197,3 +197,33 @@ class Outbound:
             pass
         with self.store.connect() as c:
             return self.store._one(c,'SELECT state FROM hp_outbound WHERE allocation_id=?',(aid,))['state']
+
+
+def main():
+    """Bounded local accounting/scheduling pass; performs no provider requests."""
+    import argparse
+    import os
+    from .postgres import PostgresStore
+    from .hepaid_ledger import WalletLedger
+    parser=argparse.ArgumentParser(description='Schedule authorized sandbox runs and prepare outbound records')
+    parser.add_argument('--sandbox-prepare-only',action='store_true',required=True)
+    parser.add_argument('--limit',type=int,default=20)
+    args=parser.parse_args()
+    if not 1<=args.limit<=100 or os.environ.get('PAYSPLIT_AUTH_MODE')!='smtp' or os.environ.get('PAYSPLIT_LOCAL_ONLY')=='1' or os.environ.get('PAYSPLIT_DEV_TOKENS'):
+        parser.error('Isolated sandbox credential configuration and limit 1–100 required')
+    try:
+        store=PostgresStore(os.environ['DATABASE_URL'],os.environ.get('PAYSPLIT_DB_SCHEMA','paysplit'))
+        if store.health()!=1: raise RuntimeError('Migration required')
+        with store.connect() as c:
+            if c.execute('SELECT 1 FROM salary_receipts LIMIT 1').fetchone() or c.execute('SELECT 1 FROM collection_bindings LIMIT 1').fetchone():
+                raise RuntimeError('Dedicated wallet database required')
+        ledger=WalletLedger(store)
+        worker=Outbound(ledger); worker.migrate()
+        runs=Authorizations(ledger).schedule(args.limit)
+        prepared=worker.prepare(args.limit)
+        print('Authorized runs created:',len(runs),'Outbound records prepared:',prepared)
+    except Exception:
+        parser.exit(1,'Sandbox scheduling unavailable; inspect private configuration.\n')
+
+if __name__=='__main__':
+    main()
