@@ -45,6 +45,8 @@ class WalletLedger:
 
     def migrate(self):
         with self.store.tx() as c:
+            from .hepaid_webhooks import SCHEMA as INBOX_SCHEMA
+            c.execute(INBOX_SCHEMA)
             for ddl in SCHEMA: c.execute(ddl)
             # Block the legacy receipt and collection paths for bound customers.
             if hasattr(self.store,'schema'):
