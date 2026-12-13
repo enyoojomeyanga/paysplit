@@ -2,7 +2,7 @@ name: PaySplit checks
 
 on:
   push:
-    branches: [main, feature/authentication-smtp]
+    branches: [main, feature/authentication-smtp, feature/payment-sandbox]
   pull_request:
 
 permissions:
