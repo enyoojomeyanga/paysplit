@@ -148,3 +148,61 @@ def test_bad_pagination_and_path_are_blocked():
     for ref in ('..','../secret','a?x=1','/x'):
         with pytest.raises(ValueError): c.account_credits(ref)
     c._opener.open.assert_not_called()
+
+
+def resolved_recipient():
+    return {'bankCode':'058','accountNumber':'0000000001','accountName':'Sandbox Recipient'}
+
+def test_bank_directory_and_resolve():
+    c=client()
+    reply(c,[{'code':'058','name':'Sandbox Bank','logoUrl':'https://unused.example/logo'}])
+    assert c.banks()==[{'code':'058','name':'Sandbox Bank'}]
+    assert c._opener.open.call_args.args[0].full_url==TEST_BASE+'/banks?currency=NGN'
+    reply(c,resolved_recipient())
+    assert c.resolve_bank_account('058','0000000001')==resolved_recipient()
+    assert c._opener.open.call_args.args[0].full_url==TEST_BASE+'/banks/resolve?currency=NGN&bankCode=058&accountNumber=0000000001'
+    with pytest.raises(HePaidError): c.resolve_bank_account('058','0000000002')
+
+def transfer_data():
+    return {'reference':'payout-1','mode':'Test','status':'Pending','currency':'NGN',
+            'amount':150000,'fee':2500,'recipient':resolved_recipient(),'sourceWallet':None}
+
+def transfer_args():
+    return dict(reference='payout-1',amount_minor=150000,resolved_recipient=resolved_recipient(),
+                narration='Test settlement',idempotency_key='payout-key')
+
+def test_transfer_request_preserves_fee_and_exact_recipient():
+    c=client(); reply(c,transfer_data())
+    result=c.create_transfer(**transfer_args())
+    req=c._opener.open.call_args.args[0]
+    assert req.full_url==TEST_BASE+'/transfers'
+    assert req.get_header('Idempotency-key')=='payout-key'
+    assert json.loads(req.data)=={'reference':'payout-1','amount':150000,'currency':'NGN',
+        'recipient':resolved_recipient(),'narration':'Test settlement','sourceWallet':None}
+    assert result['fee']==2500 and result['status']=='Pending'
+
+@pytest.mark.parametrize('change',[{'amount':150001},{'currency':'USD'},{'fee':-1},
+    {'fee':True},{'mode':'Live'},{'status':'Unknown'},{'recipient':{}},{'sourceWallet':'other'}])
+def test_transfer_evidence_mismatch(change):
+    c=client(); reply(c,{**transfer_data(),**change})
+    with pytest.raises(HePaidError): c.create_transfer(**transfer_args())
+
+def test_reversed_is_not_failed():
+    c=client(); reply(c,{**transfer_data(),'status':'Reversed'})
+    assert c.transfer('payout-1')['status']=='Reversed'
+    assert c._opener.open.call_args.args[0].full_url==TEST_BASE+'/transfers/payout-1'
+    reply(c,{'items':[],'page':1,'pageSize':25,'totalCount':0})
+    assert c.transfers()['items']==[]
+    assert c._opener.open.call_args.args[0].full_url==TEST_BASE+'/transfers?page=1&pageSize=25'
+
+def test_balance_fields_and_mode():
+    c=client(); row={'mode':'Test','currency':'NGN','available':1250000,'inTransit':150000}
+    reply(c,[row]); assert c.balances()==[row]
+    assert c._opener.open.call_args.args[0].full_url==TEST_BASE+'/balances'
+    reply(c,[{**row,'mode':'Live'}])
+    with pytest.raises(HePaidError): c.balances()
+
+def test_transfer_invalid_amount_before_network():
+    c=client()
+    with pytest.raises(ValueError): c.create_transfer(**{**transfer_args(),'amount_minor':99})
+    c._opener.open.assert_not_called()

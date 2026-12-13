@@ -86,7 +86,9 @@ class PreviewOut(BaseModel):
 
 bearer = HTTPBearer(auto_error=False)
 
-def create_app(store: Store, tokens: dict[str,str] | None = None, *, webhook=None, admin_tokens=None, auth=None, payments=None) -> FastAPI:
+def create_app(store: Store, tokens: dict[str,str] | None = None, *, webhook=None, admin_tokens=None, auth=None, payments=None, hepaid_inbox=None) -> FastAPI:
+    if hepaid_inbox is not None and (auth is None or hepaid_inbox.store is not store or payments is not None):
+        raise ValueError('HePaid intake requires isolated credential mode and the same store')
     if payments is not None and (auth is None or payments.store is not store):
         raise ValueError('Sandbox payments require verified credential mode and the same store')
     tokens = tokens or {}
@@ -210,6 +212,22 @@ def create_app(store: Store, tokens: dict[str,str] | None = None, *, webhook=Non
     if payments is not None:
         from .payment_api import register_payments
         register_payments(app,auth,bearer,payments)
+    if hepaid_inbox is not None:
+        from .hepaid_webhooks import MAX_BODY as HEPAID_MAX_BODY
+        from .webhooks import WebhookError
+        from starlette.concurrency import run_in_threadpool
+        hepaid_inbox.migrate()
+        @app.post('/v1/hepaid/webhooks')
+        async def hepaid_webhook(request: Request):
+            body=bytearray()
+            async for chunk in request.stream():
+                if len(body)+len(chunk)>HEPAID_MAX_BODY:
+                    return JSONResponse(status_code=413,content={'error':{'code':'PAYLOAD_TOO_LARGE'}})
+                body.extend(chunk)
+            try:
+                return await run_in_threadpool(hepaid_inbox.receive,bytes(body),tuple(request.headers.items()))
+            except WebhookError as exc:
+                return JSONResponse(status_code=exc.status,content={'error':{'code':exc.code}})
     return app
 
 def app_from_env():
