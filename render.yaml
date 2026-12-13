@@ -1,0 +1,51 @@
+# Review before importing this Blueprint. No paid resources or database created.
+services:
+  - type: web
+    name: paysplit-sandbox
+    runtime: python
+    plan: free
+    autoDeployTrigger: off
+    buildCommand: python -m pip install -r requirements-sandbox.txt
+    startCommand: python -m paysplit.hosted
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.5
+      - key: PAYSPLIT_AUTH_MODE
+        value: smtp
+      - key: PAYSPLIT_WALLET_SANDBOX
+        value: "1"
+      - key: PAYSPLIT_DB_SCHEMA
+        value: paysplit
+      - key: PAYSPLIT_PUBLIC_SANDBOX_ACK
+        sync: false
+      - key: PAYSPLIT_ALLOWED_EMAILS
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "2525"
+      - key: SMTP_TLS_MODE
+        value: starttls
+      - key: SMTP_USERNAME
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_FROM
+        sync: false
+      - key: HEPAID_TEST_SECRET_KEY
+        sync: false
+      - key: HEPAID_WEBHOOK_SECRET
+        sync: false
+      - key: HEPAID_PRODUCT_ID
+        sync: false
+      - key: HEPAID_ORGANIZATION_ID
+        sync: false
+      - key: DOJAH_SANDBOX_APP_ID
+        sync: false
+      - key: DOJAH_SANDBOX_SECRET_KEY
+        sync: false
+      - key: DOJAH_SANDBOX_WIDGET_ID
+        sync: false
