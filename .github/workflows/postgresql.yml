@@ -1,7 +1,7 @@
 name: PostgreSQL validation
 on:
   push:
-    branches: [feature/postgresql-foundation, feature/authentication-smtp, main]
+    branches: [feature/postgresql-foundation, feature/authentication-smtp, feature/payment-sandbox, main]
   pull_request:
 permissions:
   contents: read
@@ -31,5 +31,5 @@ jobs:
         with:
           python-version: '3.13'
       - run: python -m pip install -r requirements-dev.txt -r requirements-postgres.txt -r requirements-auth.txt
-      - run: python -m pytest -q -rA tests/test_postgres.py tests/test_auth.py
-      - run: python -m pytest -q --ignore=tests/test_postgres.py
+      - run: python -m pytest -q -rA tests/test_postgres.py tests/test_auth.py tests/test_sandbox_payments.py
+      - run: python -m pytest -q --ignore=tests/test_postgres.py --ignore=tests/test_auth.py --ignore=tests/test_sandbox_payments.py
