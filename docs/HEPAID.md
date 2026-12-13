@@ -41,3 +41,19 @@ The supplied Create/Get/List Transfer, Get Balances, List Banks, Resolve Bank Ac
 - Need explicit operating-model decision: provider segregated wallet versus organization collection balance. Do not mix both models, assume fee-free transactions, or change custody semantics silently. Existing PRD assessment scope and free-only requirements still apply. Use only test credentials, authorized sandbox recipient data and gateway sandbox simulator.
 
 Tests mock HTTP and use disposable SQLite/PostgreSQL databases. No actual gateway requests, BVN/NIN submission, transfer, wallet funding, signed provider delivery or live deployment has occurred. 
+
+
+## Event types review and independent evidence
+The nine-page Event types PDF establishes the outer event structure, named nested objects for wallet/virtual-account credits, direct transfer object for transfer events, fee attribution and reversal semantics. Its expandable sample payloads were printed collapsed, so fields are taken from the previously supplied endpoint response examples and the documented event descriptions. Actual sandbox payload compatibility remains unverified.
+
+The read-only evidence module validates persisted signed events against fresh transaction verification and current account/transfer records. The trusted caller must supply an expected provider account/owner/product/organization binding or an immutable transfer intent; neither is inferred from a customer request or a webhook. Missing or mismatching evidence is rejected. Incoming credits require successful bank transfer, matching account ID, zero refunded amount, matching exact gross/fee/time and correct product/mode/currency. Wallet funding requires explicit fee payer and a currently unlinked or ended/declined wallet; active or uncertain linkage is held for investigation. Transfer review checks exact amount, recipient, source, fee and provider identity; a late success notification with a current Reversed status reports the reversal, never re-settles. Other status conflicts need review.
+
+Money arithmetic is exact integer minor units:
+- Virtual account: credited amount = amountPaid - fee.
+- Wallet recipient-paid: amountPaid - fee; organization-paid: amountPaid credited, fee separately charged to organization.
+- Transfer failure: principal + fee returned. Reversal: principal returned, fee retained. These are amounts of the documented provider movements, not instructions to repeat them. A posting worker would have to compare prior ledger state and write compensating entries once, atomically.
+- Wallet credits made through the credit API and personal-wallet moves do not generate wallet.credited; do not simulate this event. Wallet authority changes and refund success now enter the pending review inbox.
+
+The review operation never mutates the inbox or ledger. No automatic dispatch, recovery worker or accounting migration is included. Actual immutable binding persistence, fee-reservation policy, reversal journals, authorization and end-to-end sandbox validation remain outstanding. Existing inbox payloads may contain PII and require retention/access controls before deployment.
+
+Major decision: recommend one segregated provider wallet per PaySplit customer, with internal salary and goal sub-ledgers and no personal-wallet linking; virtual accounts instead credit the organization's balance. This choice requires approval and confirmation that the assessment permits wallet funding account details as its salary collection account. Fee handling (allocate net received; show fees transparently; reserve payout amount plus authorized fees) likewise needs agreement before changing financial posting behavior. No paid lookup or real-world money activity has been executed.
