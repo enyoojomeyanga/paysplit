@@ -191,3 +191,26 @@ def review_transfer(client,event,expected):
             'transfer_status_conflict')
     pid,status,amount,fee,restored,retained=current
     return TransferEvidence(expected.reference,pid,status,amount,fee,restored,retained,stale)
+
+
+def review_inbox(store,client,event_id,expected):
+    """Read persisted authenticated event; never modify financial records.
+
+    Trusted operator/service supplies expected binding from provisioning/dispatch.
+    A review result is evidence, not an authorization or a completed posting.
+    """
+    import json
+    import hashlib
+    with store.connect() as c:
+        row=c.execute('SELECT * FROM hepaid_inbox WHERE event_id=?',(event_id,)).fetchone()
+    require(row is not None and row['state']=='pending_review' and isinstance(row['payload'],str),
+            'event_not_available')
+    require(hashlib.sha256(row['payload'].encode('utf-8')).hexdigest()==row['fingerprint'],
+            'stored_event_integrity_error')
+    event=obj(json.loads(row['payload']))
+    require(event.get('id')==event_id and event.get('type')==row['event_type'])
+    if isinstance(expected,AccountExpectation):
+        return review_credit(client,event,expected)
+    if isinstance(expected,TransferExpectation):
+        return review_transfer(client,event,expected)
+    raise HePaidError('trusted_expectation_required')
