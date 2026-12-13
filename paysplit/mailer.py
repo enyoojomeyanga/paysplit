@@ -31,6 +31,18 @@ class SMTPMailer:
         msg['To']=email_address(email)
         msg['Subject']=subject
         msg.set_content(body+(token or '')+'\n\nIf you did not request this, do not share any code.')
+        self._deliver(msg)
+
+    def send_notice(self,email,subject,body,message_id):
+        msg=EmailMessage()
+        msg['From']=self.sender
+        msg['To']=email_address(email)
+        msg['Subject']=subject
+        msg['Message-ID']=message_id
+        msg.set_content(body)
+        self._deliver(msg)
+
+    def _deliver(self,msg):
         context=ssl.create_default_context()
         if self.mode=='ssl':
             with smtplib.SMTP_SSL(self.host,self.port,timeout=10,context=context) as server:
