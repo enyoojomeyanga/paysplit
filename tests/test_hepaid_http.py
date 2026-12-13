@@ -68,3 +68,83 @@ def test_transport_unknown():
     (b'{"success":true,"data":NaN,"error":null}',200)])
 def test_invalid_envelopes(raw,status):
     with pytest.raises(HePaidError,match='invalid_provider_response'): _decode(raw,status)
+
+
+def reply(c,data):
+    c._opener.open.return_value.__enter__.return_value.read.return_value=json.dumps(
+        {'success':True,'data':data,'error':None}).encode()
+
+def test_create_checkout_exact_payload_and_key():
+    c=client()
+    reply(c,{'reference':'order-1','mode':'Test','currency':'NGN','status':'Pending',
+             'amount':500000,'checkoutUrl':'https://hepaid-checkout-dev-14573850302.europe-west1.run.app/pay/sample'})
+    result=c.create_checkout(reference='order-1',amount_minor=500000,email='test@example.com',
+                             name='Test User',idempotency_key='checkout-1')
+    req=c._opener.open.call_args.args[0]
+    assert req.full_url==TEST_BASE+'/transactions'
+    assert req.get_header('Idempotency-key')=='checkout-1'
+    assert json.loads(req.data)=={'reference':'order-1','amount':500000,'currency':'NGN',
+        'customer':{'email':'test@example.com','name':'Test User'},'channels':['Card','BankTransfer']}
+    assert result['status']=='Pending'
+
+def funding(kind='virtual'):
+    result={'reference':'salary-1','mode':'Test','currency':'NGN','status':'Active',
+            'customer':{'externalId':'user-1'}}
+    accounts=[{'accountNumber':'0000000001','bankName':'Sandbox Bank','bankCode':'000','accountName':'Test User'}]
+    if kind=='wallet':
+        result['fundingAccount']={'accounts':accounts}
+    else:
+        result['accounts']=accounts
+    return result
+
+def account_args():
+    return dict(reference='salary-1',email='test@example.com',name='Test User',
+                external_id='user-1',method='NIN',number='00000000000',idempotency_key='account-1')
+
+@pytest.mark.parametrize('kind,route',[('virtual','virtual-accounts'),('wallet','wallets')])
+def test_funding_create(kind,route):
+    c=client(); reply(c,funding(kind))
+    result=(c.create_virtual_account if kind=='virtual' else c.create_wallet)(**account_args())
+    req=c._opener.open.call_args.args[0]
+    assert req.full_url==TEST_BASE+'/'+route
+    body=json.loads(req.data)
+    assert body['identity']=={'type':'Nin','number':'00000000000'}
+    assert body['customer']=={'externalId':'user-1','email':'test@example.com','name':'Test User'}
+    assert req.get_header('Idempotency-key')=='account-1'
+    assert result['status']=='Active'
+
+@pytest.mark.parametrize('change',[{'mode':'Live'},{'currency':'USD'},{'reference':'other'},
+    {'status':'Failed'},{'customer':{'externalId':'other'}},{'accounts':[]}])
+def test_reject_invalid_account_evidence(change):
+    c=client(); reply(c,{**funding(),**change})
+    with pytest.raises(HePaidError): c.create_virtual_account(**account_args())
+
+def test_invalid_identity_before_network():
+    c=client()
+    with pytest.raises(ValueError): c.create_virtual_account(**{**account_args(),'number':'123'})
+    c._opener.open.assert_not_called()
+
+def test_wallet_creation_no_bare_uuid():
+    c=client()
+    with pytest.raises(ValueError): c.create_wallet(**{**account_args(),'reference':'0192e0a1-0b6c-7a10-8000-0a1b2c3d4e0d'})
+    c._opener.open.assert_not_called()
+
+@pytest.mark.parametrize('method,args,path',[
+    ('virtual_accounts',(1,25),'/virtual-accounts?page=1&pageSize=25'),
+    ('wallets',(2,100),'/wallets?page=2&pageSize=100'),
+    ('account_credits',('salary-1',3,50),'/virtual-accounts/salary-1/transactions?page=3&pageSize=50'),
+    ('wallet_movements',('salary-1',1,25),'/wallets/salary-1/transactions?page=1&pageSize=25'),
+    ('wallet_credit',('credit-1',),'/wallet-credits/credit-1'),
+    ('wallet_credits',(1,25),'/wallet-credits?page=1&pageSize=25')])
+def test_documented_read_routes(method,args,path):
+    c=client()
+    getattr(c,method)(*args)
+    assert c._opener.open.call_args.args[0].full_url==TEST_BASE+path
+
+def test_bad_pagination_and_path_are_blocked():
+    c=client()
+    for value in (True,0,101):
+        with pytest.raises(ValueError): c.wallets(1,value)
+    for ref in ('..','../secret','a?x=1','/x'):
+        with pytest.raises(ValueError): c.account_credits(ref)
+    c._opener.open.assert_not_called()
