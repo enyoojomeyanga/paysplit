@@ -18,7 +18,15 @@ class Preview(BaseModel):
 
 class Consent(BaseModel):
     model_config=ConfigDict(extra='forbid',strict=True)
-    bank_code:Annotated[str,Field(pattern=r'^[0-9]{3,6}
+    bank_code:Annotated[str,Field(pattern=r'^[0-9]{3,6}$')]
+    account_number:Annotated[str,Field(pattern=r'^[0-9]{10}$')]
+    account_name:Annotated[str,Field(min_length=1,max_length=200)]
+
+class AutoPolicy(BaseModel):
+    model_config=ConfigDict(extra='forbid',strict=True)
+    fee_caps:dict[Id,Cap]=Field(default_factory=dict,max_length=100)
+
+class Run(Preview):
     revision:Annotated[str,Field(pattern=r'^[a-f0-9]{64}$')]
 
 def summary(c,ledger,user):
