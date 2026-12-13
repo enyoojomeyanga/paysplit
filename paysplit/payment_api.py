@@ -44,4 +44,4 @@ def register_payments(app,auth,bearer,payments):
             if len(body)+len(chunk)>MAX_BODY:
                 raise WebhookError(413,'PAYLOAD_TOO_LARGE')
             body.extend(chunk)
-        return await run_in_threadpool(payments.receive,bytes(body),tuple(request.headers.multi_items()))
+        return await run_in_threadpool(payments.receive,bytes(body),tuple(request.headers.items()))
