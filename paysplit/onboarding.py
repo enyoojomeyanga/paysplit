@@ -88,7 +88,7 @@ class Onboarding:
     def refresh(self,user):
         now=int(self.clock()); op=uuid4().hex
         with self.store.tx() as c:
-            self._identity(c,user)
+            identity=self._identity(c,user)
             row=self.store._one(c,'SELECT * FROM kyc_profiles WHERE user_id=?',(user,))
             if not row['reference'] or row['status']=='reverification_required': raise DomainError('NO_ACTIVE_VERIFICATION')
             if row['operation'] and now-row['last_attempt']<120: raise DomainError('VERIFICATION_BUSY')
@@ -97,6 +97,10 @@ class Onboarding:
         try:
             result=self.provider.result(row['reference'])
             status=evaluate(result,row['reference'],row['method'])
+            if status=='approved':
+                person=result['data']['government_data']['data'][row['method'].lower()]
+                if any(not isinstance(person.get(k),str) or person[k].strip().casefold()!=identity[k].strip().casefold() for k in ('first_name','last_name')):
+                    status='action_required'
         except Exception:
             with self.store.tx() as c:
                 c.execute('UPDATE kyc_profiles SET operation=NULL WHERE user_id=? AND operation=?',(user,op))
