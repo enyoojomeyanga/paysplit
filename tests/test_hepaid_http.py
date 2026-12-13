@@ -1,14 +1,14 @@
 import io
 import json
 from urllib.error import HTTPError, URLError
-from unittest.mock import Mock
+from unittest.mock import MagicMock
 import pytest
 from paysplit.hepaid_http import HePaidHTTP, HePaidError, NoRedirect, _decode
 from paysplit.hepaid_contract import TEST_BASE
 
 def client():
     c=HePaidHTTP('hp_test_sk_example')
-    c._opener=Mock()
+    c._opener=MagicMock()
     response=c._opener.open.return_value.__enter__.return_value
     response.status=200
     response.read.return_value=b'{"success":true,"data":{"status":"Pending"},"error":null}'
