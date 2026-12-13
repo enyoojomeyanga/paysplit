@@ -86,7 +86,11 @@ class PreviewOut(BaseModel):
 
 bearer = HTTPBearer(auto_error=False)
 
-def create_app(store: Store, tokens: dict[str,str] | None = None, *, webhook=None, admin_tokens=None, auth=None, payments=None, hepaid_inbox=None, wallet_ledger=None) -> FastAPI:
+def create_app(store: Store, tokens: dict[str,str] | None = None, *, webhook=None, admin_tokens=None, auth=None, payments=None, hepaid_inbox=None, wallet_ledger=None, onboarding=None, provisioning=None) -> FastAPI:
+    if onboarding is not None and (auth is None or onboarding.store is not store or payments is not None):
+        raise ValueError('KYC requires isolated credential mode')
+    if provisioning is not None and (onboarding is None or wallet_ledger is None or provisioning.kyc is not onboarding or provisioning.ledger is not wallet_ledger):
+        raise ValueError('Provisioning requires matching KYC and wallet ledger')
     if wallet_ledger is not None:
         if auth is None or wallet_ledger.store is not store or payments is not None or hepaid_inbox is None:
             raise ValueError('Wallet ledger requires isolated credential and HePaid inbox mode')
@@ -247,6 +251,9 @@ def create_app(store: Store, tokens: dict[str,str] | None = None, *, webhook=Non
         app.router.routes[:]=[r for r in app.router.routes if getattr(r,'path',None) not in legacy_paths]
         from .hepaid_api import register_wallet_api
         register_wallet_api(app,wallet_ledger,auth,principal,bearer)
+    if onboarding is not None:
+        from .onboarding_api import register_onboarding
+        register_onboarding(app,onboarding,principal,provisioning)
     return app
 
 def app_from_env():
