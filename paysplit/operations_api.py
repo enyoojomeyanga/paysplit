@@ -1,6 +1,6 @@
 """Credential-gated sandbox operations; no provider payment injection."""
 from typing import Annotated
-from fastapi import Depends, HTTPException, Query, Path
+from fastapi import Depends, HTTPException, Query, Path, Request
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel,ConfigDict,Field
 from .admin_payins import AdminPayins
@@ -23,6 +23,19 @@ class Evidence(BaseModel):
     model_config=ConfigDict(extra='forbid',strict=True)
     provider_reference:Id
 
+class PasswordChange(BaseModel):
+    model_config=ConfigDict(extra='forbid',strict=True)
+    current_password:Annotated[str,Field(min_length=1,max_length=128)]
+    new_password:Annotated[str,Field(min_length=15,max_length=128)]
+    confirm_password:Annotated[str,Field(min_length=15,max_length=128)]
+
+class AdminProfile(BaseModel):
+    model_config=ConfigDict(extra='forbid',strict=True)
+    current_password:Annotated[str,Field(min_length=1,max_length=128)]
+    first_name:Annotated[str,Field(min_length=1,max_length=80)]
+    last_name:Annotated[str,Field(min_length=1,max_length=80)]
+    phone:Annotated[str,Field(min_length=11,max_length=14)]
+
 def register_operations(app,ledger,auth,bearer,provisioning):
     store=ledger.store
     with store.tx() as c: c.execute(DDL)
@@ -36,6 +49,22 @@ def register_operations(app,ledger,auth,bearer,provisioning):
             audit(c,'admin',admin,'hp_mail_queue_viewed','platform')
             return [dict(r) for r in c.execute("""SELECT user_id,event,reference,state,sent_at,reason
                 FROM hp_mail_queue ORDER BY user_id,event,reference LIMIT ? OFFSET ?""",(limit,offset))]
+    from .settings import Settings
+    settings=Settings(auth); settings.migrate()
+    Credential=Annotated[HTTPAuthorizationCredentials|None,Depends(bearer)]
+    def identity(credentials):
+        return auth.resolve(credentials.credentials if credentials else '')
+    def peer(request):
+        return request.client.host if request.client else 'unknown'
+    @app.put('/v1/settings/password')
+    def change_password(body:PasswordChange,request:Request,credentials:Credential):
+        return settings.change_password(identity(credentials),body.current_password,body.new_password,body.confirm_password,peer(request))
+    @app.get('/v1/admin/profile')
+    def profile(credentials:Credential):
+        return settings.admin_profile(identity(credentials))
+    @app.put('/v1/admin/profile')
+    def edit_profile(body:AdminProfile,request:Request,credentials:Credential):
+        return settings.edit_admin(identity(credentials),body.current_password,body.first_name,body.last_name,body.phone,peer(request))
     if provisioning is None: return
     payins=AdminPayins(ledger,provisioning.hepaid)
     payins.migrate()
