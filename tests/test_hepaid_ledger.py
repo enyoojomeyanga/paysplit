@@ -589,8 +589,10 @@ def test_beneficiary_draft_and_masking(env):
 
 def test_wallet_history_snapshot_and_reversal(env):
     from paysplit.wallet_reporting import history,detail,receipt
+    from paysplit.hepaid_outbound import Outbound
     from paysplit.reporting import statement,as_csv,statement_pdf
     store,ledger,_=env
+    Outbound(ledger).migrate()
     run,aid,ref=prepare(env)
     with store.connect() as c:
         waiting=detail(c,USER,'beneficiary',aid)
@@ -628,7 +630,9 @@ def test_wallet_history_snapshot_and_reversal(env):
 def test_wallet_history_dates_and_pagination(env):
     from datetime import date
     from paysplit.wallet_reporting import history
+    from paysplit.hepaid_outbound import Outbound
     store,ledger,_=env
+    Outbound(ledger).migrate()
     prepare(env)
     with store.connect() as c:
         rows=history(c,USER)
