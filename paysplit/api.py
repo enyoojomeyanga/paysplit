@@ -158,6 +158,10 @@ def create_app(store: Store, tokens: dict[str,str] | None = None, *, webhook=Non
     @app.get('/v1/destinations',response_model=list[DestinationOut])
     def destinations(user: User,limit: Annotated[int,Query(ge=1,le=100)]=50,offset: Annotated[int,Query(ge=0,le=100000)]=0):
         with store.connect() as c:
+            if wallet_ledger is not None:
+                return [dict(r) for r in c.execute("""SELECT d.id,d.kind FROM destinations d
+                    LEFT JOIN hp_destination_details m ON m.destination_id=d.id
+                    WHERE d.user_id=? AND COALESCE(m.archived,0)=0 ORDER BY d.id LIMIT ? OFFSET ?""",(user,limit,offset))]
             return [dict(r) for r in c.execute('SELECT id,kind FROM destinations WHERE user_id=? ORDER BY id LIMIT ? OFFSET ?',(user,limit,offset))]
     @app.post('/v1/destinations',status_code=201,response_model=DestinationOut)
     def add_destination(body: DestinationInput,user: User):
@@ -166,6 +170,10 @@ def create_app(store: Store, tokens: dict[str,str] | None = None, *, webhook=Non
     @app.get('/v1/rules',response_model=list[RuleOut])
     def rules(user: User,limit: Annotated[int,Query(ge=1,le=100)]=50,offset: Annotated[int,Query(ge=0,le=100000)]=0):
         with store.connect() as c:
+            if wallet_ledger is not None:
+                return [dict(r) for r in c.execute("""SELECT r.* FROM rules r JOIN destinations d ON d.id=r.destination_id
+                    LEFT JOIN hp_destination_details m ON m.destination_id=d.id
+                    WHERE d.user_id=? AND COALESCE(m.archived,0)=0 ORDER BY priority,seq LIMIT ? OFFSET ?""",(user,limit,offset))]
             return [dict(r) for r in c.execute('SELECT r.* FROM rules r JOIN destinations d ON d.id=r.destination_id WHERE d.user_id=? ORDER BY priority,seq LIMIT ? OFFSET ?',(user,limit,offset))]
     @app.put('/v1/destinations/{destination_id}/rule',response_model=RuleOut)
     def save_rule(destination_id: Identifier,body: RuleInput,user: User):
