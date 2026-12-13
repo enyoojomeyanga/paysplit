@@ -21,7 +21,24 @@ async function render(p){
 if(!identity){const switcher=actions(...['Sign in','Register','Verify email','Resend verification','Forgot password','Reset password'].filter(x=>x!==p).map(x=>button(x,()=>show(x),true)));const email=['email','Email address','email'],pass=['password','Password','password'],confirm=['confirm_password','Confirm password','password'],code=['token','Email verification or reset code'];let fields,route;
 switch(p){case 'Register':fields=[['first_name','First name'],['last_name','Last name'],email,pass,confirm];route='/register';break;case 'Verify email':fields=[code];route='/verify-email';break;case 'Resend verification':fields=[email];route='/resend-verification';break;case 'Forgot password':fields=[email];route='/forgot-password';break;case 'Reset password':fields=[code,pass,confirm];route='/reset-password';break;default:fields=[email,pass];route='/login'}
 return card(p,form(fields,p,async d=>{const r=await api('/auth'+route,'POST',d);if(route==='/login'){token=r.access_token;identity=await api('/auth/me');show(identity.role==='admin'?'Admin overview':'Overview')}else{show(route==='/register'||route==='/resend-verification'?'Verify email':route==='/forgot-password'?'Reset password':'Sign in');say('Request accepted. Check your email where applicable.')}}),switcher)}
-if(p==='Overview'){const d=await api('/wallet-ledger/summary');const grid=el('div',null,{class:'grid'});for(const [label,key] of [['Gross salary received','gross_received_minor'],['Available salary','salary_available_minor'],['Savings balance','wallet_balance_minor'],['Reserved funds','reserved_minor'],['Transfer fees','payout_fees_minor'],['Incoming fees','incoming_fees_minor']])grid.append(card(label,el('div',money(d[key]),{class:'metric'})));const n=el('div',null);n.append(grid,card('Financial access',el('p',d.eligible?'Verification approved.':'Verification required before financial actions.'),el('p',d.funding_account_bound?'Salary account bound.':'Salary account not yet provisioned.'),button('Continue onboarding',()=>show('Onboarding'))));return n}
+if(p==='Overview'){
+ const [d,prefs]=await Promise.all([api('/wallet-ledger/summary'),api('/wallet-ledger/preferences')]);
+ const grid=el('div',null,{class:'grid'});
+ for(const [label,key] of [['Gross salary received','gross_received_minor'],['Available salary','salary_available_minor'],['Savings balance','wallet_balance_minor'],['Reserved funds','reserved_minor'],['Transfer fees','payout_fees_minor'],['Incoming fees','incoming_fees_minor']])grid.append(card(label,el('div',money(d[key]),{class:'metric'})));
+ const n=el('div',null);
+ n.append(grid,card('Salary schedule',el('p','Expected salary: '+(prefs.next_expected_salary_date||'Not set')),el('p','Expected split: '+(prefs.next_expected_split_date||'Not set')),el('p','Estimates only. Confirmed salary is required for execution.'),button('Manage salary date',()=>show('Settings'),true)));
+ const access=card('Financial access',el('p',d.eligible?'Verification approved.':'Verification required before financial actions.'),el('p',d.funding_account_bound?'Salary account bound.':'Salary account not yet provisioned.'),button('Continue onboarding',()=>show('Onboarding')));
+ if(d.eligible&&d.funding_account_bound)access.append(button('View salary funding account',async()=>{
+  const r=await api('/onboarding/salary-account');
+  for(const a of r.accounts){
+   const account=card(a.bankName,el('p',a.accountName),el('p',a.accountNumber),button('Copy account details',async()=>{await navigator.clipboard.writeText(a.bankName+' | '+a.accountName+' | '+a.accountNumber);say('Account details copied.')},true));
+   access.append(account);
+  }
+ },true));
+ if(d.eligible&&d.funding_account_bound&&d.salary_available_minor>0)access.append(button('Review available salary',()=>show('Run now')));
+ n.append(access);
+ return n;
+}
 if(p==='Onboarding'){const d=await api('/onboarding');const n=card('Identity and salary account',el('p','Status: '+human(d.status)),form([['country','Country','select',[['NG','Nigeria']]],['phone','Nigerian mobile number','tel']],'Save profile',async x=>{await api('/onboarding/profile','PUT',x);show(p)}));if(d.profile_complete)n.append(form([['method','Identity method','select',[['BVN','BVN'],['NIN','NIN']]]],'Start verification',async x=>{await api('/onboarding/verification','POST',x);show(p)}));if(d.verification_url){const url=new URL(d.verification_url);if(url.origin==='https://identity.dojah.io'&&url.pathname.startsWith('/verify/'))n.append(el('a','Open hosted identity verification',{href:url.href,target:'_blank',rel:'noopener noreferrer'}));n.append(actions(button('Refresh verification',async()=>{await api('/onboarding/refresh','POST');show(p)})))}if(d.eligible)n.append(button('Get salary account',async()=>{const r=await api('/onboarding/salary-account','POST');n.append(card('Confirmed funding details',table(['Bank','Account name','Account number'],r.accounts.map(a=>[a.bankName,a.accountName,a.accountNumber]))))}));return n}
 if(p==='Wallets'||p==='Beneficiaries'){
  const kind=p==='Wallets'?'wallet':'beneficiary';
