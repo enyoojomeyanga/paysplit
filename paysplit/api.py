@@ -263,6 +263,8 @@ def create_app(store: Store, tokens: dict[str,str] | None = None, *, webhook=Non
         from .onboarding_api import register_onboarding
         register_onboarding(app,onboarding,principal,provisioning)
     if auth is not None and wallet_ledger is not None:
+        from .operations_api import register_operations
+        register_operations(app,wallet_ledger,auth,bearer,provisioning)
         from .web import register_web
         register_web(app)
     return app
