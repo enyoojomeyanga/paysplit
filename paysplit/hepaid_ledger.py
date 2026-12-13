@@ -150,25 +150,28 @@ class WalletLedger:
         """
         self._validate_caps(fee_caps)
         with self.store.tx() as c:
-            self.store._eligible(c,user)
-            self._binding(c,user)
-            receipt=self.store._one(c,'SELECT * FROM hp_credit WHERE id=? AND user_id=?',(receipt_id,user))
-            old=c.execute('SELECT * FROM hp_run WHERE user_id=? AND cycle=?',(user,receipt['cycle'])).fetchone()
-            if old:
-                if old['receipt_id']!=receipt_id: raise DomainError('CYCLE_ALREADY_CLAIMED')
-                return old['id']
-            rules=self.store._active_rules(c,user)
-            if not rules: raise DomainError('NO_ACTIVE_RULES')
-            if expected_revision is not None and self._preview(c,user,receipt,rules,fee_caps)['revision']!=expected_revision:
-                raise DomainError('PREVIEW_STALE')
-            run=uuid4().hex
-            c.execute('INSERT INTO hp_run VALUES (?,?,?,?)',(run,receipt_id,user,receipt['cycle']))
-            for pos,r in enumerate(rules):
-                cap=fee_caps.get(r.destination) if r.kind=='beneficiary' else 0
-                c.execute('INSERT INTO hp_allocation VALUES (?,?,?,?,?,?,?,NULL,?)',
-                          (uuid4().hex,run,pos,r.destination,r.kind,r.requested(receipt['gross']),cap,'waiting'))
-            self._advance(c,run)
-            return run
+            return self._start(c,user,receipt_id,fee_caps,expected_revision=expected_revision)
+
+    def _start(self,c,user,receipt_id,fee_caps,*,expected_revision=None):
+        self.store._eligible(c,user)
+        self._binding(c,user)
+        receipt=self.store._one(c,'SELECT * FROM hp_credit WHERE id=? AND user_id=?',(receipt_id,user))
+        old=c.execute('SELECT * FROM hp_run WHERE user_id=? AND cycle=?',(user,receipt['cycle'])).fetchone()
+        if old:
+            if old['receipt_id']!=receipt_id: raise DomainError('CYCLE_ALREADY_CLAIMED')
+            return old['id']
+        rules=self.store._active_rules(c,user)
+        if not rules: raise DomainError('NO_ACTIVE_RULES')
+        if expected_revision is not None and self._preview(c,user,receipt,rules,fee_caps)['revision']!=expected_revision:
+            raise DomainError('PREVIEW_STALE')
+        run=uuid4().hex
+        c.execute('INSERT INTO hp_run VALUES (?,?,?,?)',(run,receipt_id,user,receipt['cycle']))
+        for pos,r in enumerate(rules):
+            cap=fee_caps.get(r.destination) if r.kind=='beneficiary' else 0
+            c.execute('INSERT INTO hp_allocation VALUES (?,?,?,?,?,?,?,NULL,?)',
+                      (uuid4().hex,run,pos,r.destination,r.kind,r.requested(receipt['gross']),cap,'waiting'))
+        self._advance(c,run)
+        return run
 
     def _advance(self,c,run):
         r=self.store._one(c,'SELECT r.*,s.net FROM hp_run r JOIN hp_credit s ON s.id=r.receipt_id WHERE r.id=?',(run,))

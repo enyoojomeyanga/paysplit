@@ -16,6 +16,16 @@ class Preview(BaseModel):
     receipt_id:Id
     fee_caps:dict[Id,Cap]=Field(default_factory=dict,max_length=100)
 
+class Consent(BaseModel):
+    model_config=ConfigDict(extra='forbid',strict=True)
+    bank_code:Annotated[str,Field(pattern=r'^[0-9]{3,6}$')]
+    account_number:Annotated[str,Field(pattern=r'^[0-9]{10}$')]
+    account_name:Annotated[str,Field(min_length=1,max_length=200)]
+
+class AutoPolicy(BaseModel):
+    model_config=ConfigDict(extra='forbid',strict=True)
+    fee_caps:dict[Id,Cap]=Field(default_factory=dict,max_length=100)
+
 class Run(Preview):
     revision:Annotated[str,Field(pattern=r'^[a-f0-9]{64}$')]
 
@@ -41,7 +51,10 @@ def summary(c,ledger,user):
 
 def register_wallet_api(app,ledger,auth,principal,bearer):
     store=ledger.store
-    ledger.migrate()
+    from .hepaid_authorizations import Authorizations
+    from .hepaid_outbound import Outbound
+    authorizations=Authorizations(ledger)
+    Outbound(ledger).migrate()
     from .hepaid_worker import SCHEMA
     with store.tx() as c: c.execute(SCHEMA)
     User=Annotated[str,Depends(principal)]
@@ -67,7 +80,7 @@ def register_wallet_api(app,ledger,auth,principal,bearer):
         return ledger.preview(user,body.receipt_id,body.fee_caps)
     @app.post('/v1/wallet-ledger/runs',status_code=201)
     def start(body:Run,user:User):
-        run=ledger.start(user,body.receipt_id,body.fee_caps,expected_revision=body.revision)
+        run=authorizations.manual_start(user,body.receipt_id,body.fee_caps,body.revision)
         return ledger.report(user,run)
     @app.get('/v1/wallet-ledger/runs')
     def runs(user:User,limit:Limit=50,offset:Offset=0):
@@ -110,3 +123,36 @@ def register_wallet_api(app,ledger,auth,principal,bearer):
         with store.tx() as c:
             check_admin(c,admin,'hp_user_summary_viewed',user_id)
             return summary(c,ledger,user_id)
+
+    @app.get('/v1/wallet-ledger/beneficiaries/{destination_id}/recipient')
+    def recipient(destination_id:PathId,user:User):
+        return authorizations.recipient(user,destination_id)
+    @app.put('/v1/wallet-ledger/beneficiaries/{destination_id}/consent')
+    def approve(destination_id:PathId,body:Consent,user:User):
+        authorizations.approve(user,destination_id,body.bank_code,body.account_number,body.account_name)
+        return {'approved':True}
+    @app.delete('/v1/wallet-ledger/beneficiaries/{destination_id}/consent')
+    def revoke(destination_id:PathId,user:User):
+        authorizations.revoke(user,destination_id)
+        return {'approved':False}
+    @app.put('/v1/wallet-ledger/automation')
+    def enable(body:AutoPolicy,user:User):
+        authorizations.enable(user,body.fee_caps)
+        return {'enabled':True}
+    @app.delete('/v1/wallet-ledger/automation')
+    def disable(user:User):
+        authorizations.disable(user)
+        return {'enabled':False}
+    @app.get('/v1/wallet-ledger/automation')
+    def policy(user:User):
+        import json
+        with store.connect() as c:
+            row=c.execute('SELECT enabled,effective_at,fee_caps FROM hp_auto_policy WHERE user_id=?',(user,)).fetchone()
+            if not row: return {'enabled':False,'fee_caps':{}}
+            return {'enabled':bool(row['enabled']),'effective_at':row['effective_at'],'fee_caps':json.loads(row['fee_caps'])}
+    @app.get('/v1/admin/wallet-ledger/outbound')
+    def outbound(admin:Admin,limit:Limit=50,offset:Offset=0):
+        with store.tx() as c:
+            check_admin(c,admin,'hp_outbound_viewed','platform')
+            return [dict(x) for x in c.execute("""SELECT q.allocation_id,q.state,q.reason,q.observed_status,q.observed_fee
+                FROM hp_outbound q ORDER BY q.allocation_id LIMIT ? OFFSET ?""",(limit,offset))]
