@@ -1,7 +1,7 @@
 """Create a sandbox administrator without secrets in command arguments."""
 import getpass
 import os
-from .auth import Auth
+from .auth import Auth, allowed_emails_from_env
 from .mailer import SMTPMailer
 from .postgres import PostgresStore
 
@@ -9,7 +9,7 @@ def main():
     store=PostgresStore(os.environ['DATABASE_URL'],os.environ.get('PAYSPLIT_DB_SCHEMA','paysplit'))
     if store.health()!=1:
         raise RuntimeError('Run database migration first')
-    auth=Auth(store,SMTPMailer.from_env())
+    auth=Auth(store,SMTPMailer.from_env(),allowed_emails=allowed_emails_from_env())
     auth.migrate()
     email=input('Administrator email: ').strip()
     first=input('First name: ').strip()

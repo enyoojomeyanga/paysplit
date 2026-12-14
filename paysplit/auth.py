@@ -1,6 +1,7 @@
 """Credential lifecycle, isolated from financial eligibility."""
 import hashlib
 import logging
+import os
 import secrets
 import time
 from threading import BoundedSemaphore
@@ -73,10 +74,24 @@ def matches(encoded, password):
             return False
 
 
+def allowed_emails_from_env():
+    """Explicit invite-only access for the hosted assessment sandbox."""
+    value=os.environ.get('PAYSPLIT_ALLOWED_EMAILS')
+    if value is None: return None
+    entries=value.split(',')
+    if not 1<=len(entries)<=20 or any(not item.strip() for item in entries):
+        raise ValueError('Invalid sandbox email allowlist')
+    return frozenset(email_address(item.strip()) for item in entries)
+
+
 class Auth:
-    def __init__(self, store, mailer, *, clock=time.time):
+    def __init__(self, store, mailer, *, clock=time.time, allowed_emails=None):
         self.store, self.mailer, self.clock = store, mailer, clock
         self.dummy_hash = password_hash(secrets.token_urlsafe(32))
+        self.allowed_emails = None if allowed_emails is None else frozenset(email_address(e) for e in allowed_emails)
+
+    def invited(self,email):
+        return self.allowed_emails is None or email in self.allowed_emails
 
     def migrate(self):
         with self.store.tx() as c:
@@ -113,6 +128,7 @@ class Auth:
         return token
 
     def _send(self,email,purpose,token=None):
+        if not self.invited(email): return
         try:
             self.mailer.send(email,purpose,token)
         except Exception:
@@ -121,6 +137,7 @@ class Auth:
 
     def register(self,email,first,last,password,confirm,client):
         email=email_address(email)
+        if not self.invited(email): raise AuthError('SANDBOX_INVITE_REQUIRED',403)
         if password!=confirm:
             raise AuthError('PASSWORD_MISMATCH',422)
         if not (1<=len(first.strip())<=80 and 1<=len(last.strip())<=80):
@@ -144,6 +161,7 @@ class Auth:
     def provision_admin(self,email,first,last,password):
         """Trusted operator only. No public admin signup or role field."""
         email=email_address(email)
+        if not self.invited(email): raise AuthError('SANDBOX_INVITE_REQUIRED',403)
         if not (1<=len(first.strip())<=80 and 1<=len(last.strip())<=80):
             raise AuthError('INVALID_NAME',422)
         encoded=password_hash(password)
@@ -159,6 +177,7 @@ class Auth:
     def request_challenge(self,email,purpose,client):
         email=email_address(email)
         self.throttle(purpose,email,client)
+        if not self.invited(email): return
         token=None
         with self.store.tx() as c:
             row=c.execute('SELECT * FROM auth_identities WHERE email=? AND active=1',(email,)).fetchone()
@@ -168,9 +187,9 @@ class Auth:
             self._send(email,purpose,token)
 
     def _consume(self,c,token,purpose):
-        row=c.execute("""SELECT t.identity_id FROM auth_challenges t JOIN auth_identities i ON i.id=t.identity_id
+        row=c.execute("""SELECT t.identity_id,i.email FROM auth_challenges t JOIN auth_identities i ON i.id=t.identity_id
             WHERE t.digest=? AND t.purpose=? AND t.used_at IS NULL AND t.expires_at>? AND i.active=1""",(digest(token),purpose,self.now())).fetchone()
-        if not row:
+        if not row or not self.invited(row['email']):
             raise AuthError('INVALID_OR_EXPIRED_TOKEN',400)
         c.execute('UPDATE auth_challenges SET used_at=? WHERE digest=?',(self.now(),digest(token)))
         return row['identity_id']
@@ -185,6 +204,7 @@ class Auth:
     def login(self,email,password,client):
         email=email_address(email)
         self.throttle('login',email,client)
+        if not self.invited(email): raise AuthError('INVALID_CREDENTIALS',401)
         with self.store.connect() as c:
             row=c.execute('SELECT * FROM auth_identities WHERE email=? AND active=1',(email,)).fetchone()
         if not matches(row['password_hash'] if row else self.dummy_hash,password) or not row:
@@ -211,7 +231,7 @@ class Auth:
             row=c.execute("""SELECT i.id,i.email,i.first_name,i.last_name,i.role FROM auth_sessions s
                 JOIN auth_identities i ON i.id=s.identity_id WHERE s.digest=? AND s.revoked_at IS NULL
                 AND s.expires_at>? AND i.active=1 AND i.verified_at IS NOT NULL""",(digest(token),self.now())).fetchone()
-            if not row:
+            if not row or not self.invited(row['email']):
                 raise AuthError('UNAUTHENTICATED',401)
             if role and row['role']!=role:
                 raise AuthError('ROLE_REQUIRED',403)

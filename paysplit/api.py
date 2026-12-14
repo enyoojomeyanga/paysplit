@@ -275,7 +275,7 @@ def create_app(store: Store, tokens: dict[str,str] | None = None, *, webhook=Non
 def app_from_env():
     """Uvicorn factory; fails closed unless explicitly enabled for local development."""
     if os.environ.get('PAYSPLIT_AUTH_MODE')=='smtp':
-        from .auth import Auth
+        from .auth import Auth, allowed_emails_from_env
         from .mailer import SMTPMailer
         from .postgres import PostgresStore
         if os.environ.get('PAYSPLIT_LOCAL_ONLY')=='1' or os.environ.get('PAYSPLIT_DEV_TOKENS'):
@@ -283,7 +283,7 @@ def app_from_env():
         store=PostgresStore(os.environ['DATABASE_URL'],os.environ.get('PAYSPLIT_DB_SCHEMA','paysplit'))
         if store.health()!=1:
             raise RuntimeError('Run PostgreSQL migration before starting')
-        auth=Auth(store,SMTPMailer.from_env())
+        auth=Auth(store,SMTPMailer.from_env(),allowed_emails=allowed_emails_from_env())
         if os.environ.get('PAYSPLIT_WALLET_SANDBOX')=='1':
             from .hepaid_webhooks import HePaidInbox,HePaidSignature
             from .hepaid_http import HePaidHTTP
