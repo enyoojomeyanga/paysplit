@@ -16,35 +16,96 @@ function actions(...nodes){const d=el('div',null,{class:'actions'});d.append(...
 function amount(v){if(!/^[0-9]+$/.test(v)||!Number.isSafeInteger(Number(v)))throw Error('Enter a whole number of kobo or basis points.');return Number(v)}
 const customerPages=['Overview','Onboarding','Wallets','Beneficiaries','Split rules','Run now','Transactions','Notifications','Settings'];
 const adminPages=['Admin overview','Users','Salary receipts','Test pay-ins','Events','Reservations','Outbound','Mail queue','Settings'];
-function show(next){page=next;const version=++generation;view.replaceChildren(el('p','Loading…',{role:'status'}));say();heading.textContent=next;intro.textContent=identity?'Manage your PaySplit sandbox workspace.':'Securely access your PaySplit account.';nav.replaceChildren();nav.hidden=!identity;logout.hidden=!identity;if(identity){(identity.role==='admin'?adminPages:customerPages).forEach(p=>{const b=button(p,()=>show(p),true);if(p===page)b.setAttribute('aria-current','page');nav.append(b)})}document.querySelector('main').focus();render(next).then(node=>{if(version===generation&&node)view.replaceChildren(node)}).catch(e=>{if(version===generation){view.replaceChildren();say(e.message,true)}})}
+const navTitles={'Overview':'Dashboard','Wallets':'My wallet','Split rules':'Split rules','Transactions':'Transactions','Admin overview':'Overview','Users':'Manage users'};
+const navIcons={'Overview':'⌂','Transactions':'↔','Wallets':'▤','Split rules':'◫','Admin overview':'⌂','Users':'♙','Settings':'⚙'};
+function navigation(){
+ nav.replaceChildren();nav.hidden=!identity;logout.hidden=!identity;if(!identity)return;
+ const admin=identity.role==='admin',all=admin?adminPages:customerPages;
+ const primary=admin?['Admin overview','Users','Settings']:['Overview','Transactions','Wallets','Split rules'];
+ const primaryGroup=el('div',null,{class:'nav-primary'}),more=el('details',null,{class:'nav-more'}),extra=el('div',null,{class:'nav-extra'});
+ function navButton(p){const b=button('',()=>show(p),true);b.setAttribute('aria-label',p);b.append(el('span',navIcons[p]||'·',{class:'nav-icon','aria-hidden':'true'}),el('span',navTitles[p]||p,{class:'nav-name'}));if(p===page)b.setAttribute('aria-current','page');return b}
+ for(const p of primary)primaryGroup.append(navButton(p));
+ for(const p of all.filter(x=>!primary.includes(x)))extra.append(navButton(p));
+ more.append(el('summary','More'),extra);nav.append(primaryGroup,more);
+}
+const authMark=el('div',null,{class:'auth-mark','aria-hidden':'true'});
+heading.before(authMark);
+function show(next){page=next;const version=++generation;view.replaceChildren(el('p','Loading…',{role:'status'}));say();document.body.dataset.mode=identity?'member':'guest';document.body.dataset.page=next;authMark.hidden=!!identity;heading.textContent=next;intro.textContent=identity?'Dashboard / '+(navTitles[next]||next):next==='Sign in'?'Welcome back! Enter your details to access your account.':'Securely access your PaySplit account.';navigation();document.querySelector('main').focus();render(next).then(node=>{if(version===generation&&node)view.replaceChildren(node)}).catch(e=>{if(version===generation){view.replaceChildren();say(e.message,true)}})}
+function svgNode(tag,attrs={},text=null){const n=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,String(v));if(text!==null)n.textContent=text;return n}
+function panel(title,action,...children){const n=el('section',null,{class:'card'}),h=el('div',null,{class:'panel-heading'});h.append(el('h2',title));if(action)h.append(action);n.append(h,...children);return n}
+function moneySafe(v){return Number.isSafeInteger(v)&&v>=0?v:0}
+function greeting(){const hour=Number(new Intl.DateTimeFormat('en-GB',{hour:'2-digit',hourCycle:'h23',timeZone:'Africa/Lagos'}).format(new Date()));return hour<12?'Good morning':hour<18?'Good afternoon':'Good evening'}
+function nameOf(){return identity?.first_name||identity?.email?.split('@')[0]||'there'}
+function dateLabel(v){if(!v)return 'Not set';const t=new Date(v);return Number.isNaN(t.valueOf())?'Not recorded':new Intl.DateTimeFormat('en-NG',{day:'numeric',month:'short',year:'numeric',timeZone:'Africa/Lagos'}).format(t)}
+function statusPill(v){const status=human(v),cls=['successful','succeeded','active','eligible'].includes(String(v).toLowerCase())?'good':['failed','reversed','rejected'].includes(String(v).toLowerCase())?'bad':'';return el('span',status,{class:'status-pill '+cls})}
+function partitionGraph(d){
+ const n=el('div',null,{class:'partition'}),svg=svgNode('svg',{viewBox:'0 0 220 220','aria-hidden':'true',focusable:'false'}),r=83,c=2*Math.PI*r;
+ const data=[moneySafe(d.wallet_balance_minor),moneySafe(d.beneficiary_settled_minor),moneySafe(d.salary_available_minor),moneySafe(d.reserved_minor)];
+ const total=data.reduce((a,b)=>a+b,0);
+ svg.append(svgNode('circle',{cx:110,cy:110,r,fill:'none',stroke:'#ebebeb','stroke-width':13}));
+ let offset=0;for(let i=0;i<data.length;i++){const len=total?data[i]/total*c:0;if(len>0)svg.append(svgNode('circle',{cx:110,cy:110,r,fill:'none',stroke:['#33a7f5','#17191c','#b7ddf8','#7c7c7c'][i],'stroke-width':13,'stroke-dasharray':len+' '+c,'stroke-dashoffset':-offset,transform:'rotate(-90 110 110)'}));offset+=len}
+ const center=el('div',null,{class:'partition-center'});center.append(el('small','Salary account remainder'),el('strong',money(d.salary_available_minor)),el('small',total?Math.round(data[2]*100/total)+'% of represented funds':'No recorded funds'));
+ n.append(svg,center);return n
+}
+function cashGraph(rows){
+ // Bounded view of recorded transactions, not an invented monthly total.
+ const cycles=new Map();
+ for(const x of rows){if(x.status!=='successful'||!/^\d{4}-\d{2}$/.test(x.cycle||''))continue;const v=cycles.get(x.cycle)||{incoming:0,outgoing:0};if(x.kind==='salary')v.incoming+=moneySafe(x.actual_minor);else v.outgoing+=moneySafe(x.actual_minor);cycles.set(x.cycle,v)}
+ const values=[...cycles].sort((a,b)=>a[0].localeCompare(b[0])).slice(-6);
+ if(!values.length){const n=el('div',null,{class:'chart-empty'});n.append(el('strong','No activity yet'),el('small','Confirmed salary and allocations will appear here.'));return n}
+ const svg=svgNode('svg',{class:'cash-chart',viewBox:'0 0 600 230',role:'img','aria-label':values.map(([k,v])=>k+': net inflow '+money(v.incoming)+', allocations '+money(v.outgoing)).join('; ')});
+ const max=Math.max(1,...values.flatMap(([,v])=>[v.incoming,v.outgoing])),step=520/values.length;
+ for(const y of [25,65,105,145,185])svg.append(svgNode('line',{x1:44,x2:584,y1:y,y2:y,class:y===105?'chart-zero':'chart-grid'}));
+ for(let i=0;i<values.length;i++){const [cycle,v]=values[i],x=44+step*(i+.5),w=Math.min(38,step*.35),h1=80*v.incoming/max,h2=80*v.outgoing/max;
+ if(h1)svg.append(svgNode('rect',{x:x-w/2,y:105-h1,width:w,height:h1,rx:4,class:'chart-in'}));
+ if(h2)svg.append(svgNode('rect',{x:x-w/2,y:105,width:w,height:h2,rx:4,class:'chart-out'}));
+ svg.append(svgNode('text',{x,y:212,'text-anchor':'middle',class:'chart-label'},cycle))}
+ svg.append(svgNode('text',{x:39,y:109,'text-anchor':'end',class:'chart-label'},'0'));
+ return svg
+}
 async function render(p){
 if(!identity){const switcher=actions(...['Sign in','Register','Verify email','Resend verification','Forgot password','Reset password'].filter(x=>x!==p).map(x=>button(x,()=>show(x),true)));const email=['email','Email address','email'],pass=['password','Password','password'],confirm=['confirm_password','Confirm password','password'],code=['token','Email verification or reset code'];let fields,route;
 switch(p){case 'Register':fields=[['first_name','First name'],['last_name','Last name'],email,pass,confirm];route='/register';break;case 'Verify email':fields=[code];route='/verify-email';break;case 'Resend verification':fields=[email];route='/resend-verification';break;case 'Forgot password':fields=[email];route='/forgot-password';break;case 'Reset password':fields=[code,pass,confirm];route='/reset-password';break;default:fields=[email,pass];route='/login'}
-return card(p,form(fields,p,async d=>{const r=await api('/auth'+route,'POST',d);if(route==='/login'){token=r.access_token;identity=await api('/auth/me');show(identity.role==='admin'?'Admin overview':'Overview')}else{show(route==='/register'||route==='/resend-verification'?'Verify email':route==='/forgot-password'?'Reset password':'Sign in');say('Request accepted. Check your email where applicable.')}}),switcher)}
+const authCard=card(p,form(fields,p,async d=>{const r=await api('/auth'+route,'POST',d);if(route==='/login'){token=r.access_token;identity=await api('/auth/me');show(identity.role==='admin'?'Admin overview':'Overview')}else{show(route==='/register'||route==='/resend-verification'?'Verify email':route==='/forgot-password'?'Reset password':'Sign in');say('Request accepted. Check your email where applicable.')}}),switcher);authCard.classList.add('auth-card');return authCard}
 if(p==='Overview'){
- const [d,prefs]=await Promise.all([api('/wallet-ledger/summary'),api('/wallet-ledger/preferences')]);
- const grid=el('div',null,{class:'grid'});
- for(const [label,key] of [['Gross salary received','gross_received_minor'],['Available salary','salary_available_minor'],['Savings balance','wallet_balance_minor'],['Reserved funds','reserved_minor'],['Transfer fees','payout_fees_minor'],['Incoming fees','incoming_fees_minor']])grid.append(card(label,el('div',money(d[key]),{class:'metric'})));
- const n=el('div',null);
- n.append(grid,card('Salary schedule',el('p','Expected salary: '+(prefs.next_expected_salary_date||'Not set')),el('p','Expected split: '+(prefs.next_expected_split_date||'Not set')),el('p','Estimates only. Confirmed salary is required for execution.'),button('Manage salary date',()=>show('Settings'),true)));
- const access=card('Financial access',el('p',d.eligible?'Verification approved.':'Verification required before financial actions.'),el('p',d.funding_account_bound?'Salary account bound.':'Salary account not yet provisioned.'),button('Continue onboarding',()=>show('Onboarding')));
- if(d.eligible&&d.funding_account_bound)access.append(button('View salary funding account',async()=>{
-  const r=await api('/onboarding/salary-account');
-  for(const a of r.accounts){
-   const account=card(a.bankName,el('p',a.accountName),el('p',a.accountNumber),button('Copy account details',async()=>{await navigator.clipboard.writeText(a.bankName+' | '+a.accountName+' | '+a.accountNumber);say('Account details copied.')},true));
-   access.append(account);
-  }
- },true));
- if(d.eligible&&d.funding_account_bound&&d.salary_available_minor>0)access.append(button('Review available salary',()=>show('Run now')));
- n.append(access);
- return n;
+ const [d,prefs,rows,wallets,notifications]=await Promise.all([api('/wallet-ledger/summary'),api('/wallet-ledger/preferences'),api('/wallet-ledger/transactions?limit=100'),api('/wallet-ledger/destinations?kind=wallet'),api('/notifications')]);
+ const n=el('div',null,{class:'dashboard'});
+ const hero=el('section',null,{class:'hero'}),hello=el('div',null);
+ hello.append(el('div',greeting()+', '+nameOf()+'!',{class:'hero-title'}),el('p',new Intl.DateTimeFormat('en-NG',{weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:'Africa/Lagos'}).format(new Date()),{class:'hero-date'}));
+ const note=el('div',null,{class:'hero-notice'});note.append(el('small','Notification'),el('p',!d.eligible?'Complete identity verification to unlock salary allocations.':notifications.length?human(notifications[0].event):'You are up to date.'),button('View notifications ›',()=>show('Notifications'),true));
+ hero.append(hello,note,actions(button('Transactions',()=>show('Transactions'),true),button('+ Create wallet',()=>show('Wallets'))));n.append(hero);
+ const access=el('section',null,{class:'access-banner'}),msg=el('div',null),controls=actions();
+ msg.append(el('strong',d.eligible?'Verification approved.':'Verification required before financial actions.'),el('small',d.funding_account_bound?'Salary account bound.':'Complete onboarding to get your salary funding account.'));
+ controls.append(button(d.eligible?'Manage onboarding':'Complete onboarding →',()=>show('Onboarding'),d.eligible));
+ if(d.eligible&&d.funding_account_bound&&d.salary_available_minor>0)controls.append(button('Review available salary',()=>show('Run now')));
+ access.append(msg,controls);n.append(access);
+ const grid=el('div',null,{class:'grid dashboard-metrics'});
+ const available=card('Salary account balance',el('div',money(d.salary_available_minor),{class:'metric'}),el('small','Available salary · NGN'));
+ if(d.funding_account_bound)available.append(button('View account details ›',async()=>{
+  const r=await api('/onboarding/salary-account');const detail=card('Salary funding account',table(['Bank','Account name','Account number'],r.accounts.map(a=>[a.bankName,a.accountName,a.accountNumber])));available.append(detail);
+ },true));else available.append(button('Configure account ›',()=>show('Onboarding'),true));
+ const allocated=moneySafe(d.wallet_allocated_minor)+moneySafe(d.beneficiary_settled_minor);
+ grid.append(available,card('Split allocation',el('div',money(allocated),{class:'metric'}),el('small','Successful allocations · all history')),card('Savings balance',el('div',money(d.wallet_balance_minor),{class:'metric'}),el('small','Total in wallets')),card('Expected next split run',el('div',dateLabel(prefs.next_expected_split_date),{class:'metric'}),el('small','Estimate only · confirmed salary required'),button('Manage salary date ›',()=>show('Settings'),true)));n.append(grid);
+ const left=el('div',null,{class:'dashboard-column'}),right=el('div',null,{class:'dashboard-column'}),lower=el('div',null,{class:'dashboard-lower'});
+ const legend=el('div',null,{class:'chart-legend'});legend.append(el('span','Net salary received',{class:'legend-item'}),el('span','Successful allocations',{class:'legend-item out'}));
+ const cash=panel('Salary allocation & split cash flow',null,el('div',money(d.gross_received_minor),{class:'metric'}),el('small','Gross salary received · all history'),legend,cashGraph(rows),el('small','Chart uses up to 100 most recent recorded transactions.'));cash.classList.add('cash-panel');
+ const recent=panel('Recent activity & splits',button('View full history ›',()=>show('Transactions'),true),table(['Destination / activity','Date','Status','Amount'],rows.slice(0,5).map(x=>[wallets.find(w=>w.id===x.destination_id)?.name||x.description,dateLabel(x.recorded_at),statusPill(x.status),money(x.actual_minor)])));recent.classList.add('recent-panel');
+ const parts=el('div',null,{class:'partition-legend'});
+ for(const [label,value] of [['Savings wallets',d.wallet_balance_minor],['Transfers & bills',d.beneficiary_settled_minor]]){const k=el('div',null);k.append(el('strong',money(value)),el('small',label));parts.append(k)}
+ const partition=panel('Salary partition',button('See rules ›',()=>show('Split rules'),true),partitionGraph(d),parts,el('small','Current balances and completed payouts · all history.'));partition.classList.add('partition-panel');
+ const walletList=el('div',null,{class:'wallet-list'});
+ for(const w of wallets.slice(0,4)){const item=el('div',null,{class:'wallet-item'}),label=el('div',null,{class:'wallet-name'}),text=el('div',null);text.append(el('strong',w.name),el('small',w.category||'Savings'));label.append(el('span',null,{class:'wallet-color','aria-hidden':'true'}),text);item.append(label,el('span',money(w.balance_minor)));walletList.append(item)}
+ if(!wallets.length)walletList.append(el('p','No wallets yet.',{class:'muted'}),button('Create wallet',()=>show('Wallets')));
+ const walletPanel=panel('Wallets',button('View all ›',()=>show('Wallets'),true),walletList);walletPanel.classList.add('wallet-panel');
+ const feePanel=panel('Fees & reserved funds',null,...[['Incoming fees',d.incoming_fees_minor],['Transfer fees',d.payout_fees_minor],['Reserved funds',d.reserved_minor]].map(([k,v])=>el('p',k+': '+money(v))));feePanel.classList.add('fee-panel');
+ left.append(cash,recent);right.append(partition,walletPanel,feePanel);lower.append(left,right);n.append(lower);return n
 }
 if(p==='Onboarding'){const d=await api('/onboarding');const n=card('Identity and salary account',el('p','Status: '+human(d.status)),form([['country','Country','select',[['NG','Nigeria']]],['phone','Nigerian mobile number','tel',null,false,d.phone||'']],'Save profile',async x=>{await api('/onboarding/profile','PUT',x);show(p)}));if(d.profile_complete&&!d.eligible)n.append(form([['method','Identity method','select',[['BVN','BVN'],['NIN','NIN']]]],'Start verification',async x=>{await api('/onboarding/verification','POST',x);show(p)}));if(d.verification_url){const url=new URL(d.verification_url);if(url.origin==='https://identity.dojah.io'&&url.pathname.startsWith('/verify/'))n.append(el('a','Open hosted identity verification',{href:url.href,target:'_blank',rel:'noopener noreferrer'}));n.append(actions(button('Refresh verification',async()=>{await api('/onboarding/refresh','POST');show(p)})))}if(d.eligible)n.append(button('Get salary account',async()=>{const r=await api('/onboarding/salary-account','POST');n.append(card('Confirmed funding details',table(['Bank','Account name','Account number'],r.accounts.map(a=>[a.bankName,a.accountName,a.accountNumber]))))}));return n}
 if(p==='Wallets'||p==='Beneficiaries'){
  const kind=p==='Wallets'?'wallet':'beneficiary';
  const ds=await api('/wallet-ledger/destinations?kind='+kind);
  const categories=kind==='wallet'?['Savings','Emergency','Rent','Bills','Education','Travel','Investment','Other']:['Family','Personal','Rent','Utilities','Education','Bills','Other'];
- const n=card(p,el('p',kind==='wallet'?'Organize savings without locking funds.':'Create a draft, then confirm independently resolved bank details.'));
+ const n=card(p,actions(button('Wallets',()=>show('Wallets'),kind!=='wallet'),button('Beneficiaries',()=>show('Beneficiaries'),kind!=='beneficiary')),el('p',kind==='wallet'?'Organize savings without locking funds.':'Create a draft, then confirm independently resolved bank details.'));
  function fields(d={}){return [['name','Name','text',null,false,d.name||''],['category','Category','select',categories.map(x=>[x,x]),false,d.category||categories[0]],...(kind==='wallet'?[['target','Optional target (naira)','text',null,true,d.target==null?'':String(d.target/100)],['description','Optional description','text',null,true,d.description||'']]:[['narration','Optional payment narration','text',null,true,d.narration||'']])]}
  function payload(d){let target=null;if(d.target){if(!/^[0-9]{1,12}(?:\.[0-9]{1,2})?$/.test(d.target))throw Error('Enter a valid naira amount.');const [whole,frac='']=d.target.split('.');target=Number(whole)*100+Number(frac.padEnd(2,'0'));if(!Number.isSafeInteger(target)||target<=0)throw Error('Target must be positive.')}return {name:d.name,category:d.category,target,description:d.description||'',narration:d.narration||''}}
  function showDetails(d){
@@ -145,6 +206,7 @@ if(p==='Settings'){
 if(p==='Admin overview'||p==='Users'){
  const n=el('div',null);
  if(p==='Admin overview'){
+  n.append(el('h2',greeting()+', '+nameOf()+'!'));
   const totals=await api('/admin/wallet-ledger/overview');
   const grid=el('div',null,{class:'grid'});
   for(const [label,value] of [['Registered customers',totals.registered],['Verified customers',totals.verified],['Unverified customers',totals.unverified],['Confirmed gross salary',money(totals.gross_received_minor)]])grid.append(card(label,el('div',value,{class:'metric'})));
