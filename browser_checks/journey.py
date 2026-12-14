@@ -8,7 +8,11 @@ def login(page,base,email,password):
     page.get_by_role('button',name='Sign in',exact=True).click()
 
 def nav(page,name):
-    page.get_by_role('navigation').get_by_role('button',name=name,exact=True).click()
+    nav=page.get_by_role('navigation')
+    target=nav.get_by_role('button',name=name,exact=True)
+    if not target.is_visible():
+        nav.locator('summary').click()
+    target.click()
     expect(page.get_by_role('heading',name=name,level=1)).to_be_visible()
 
 def test_registration_and_eligibility(page,workspace):
@@ -55,9 +59,14 @@ def test_registration_and_eligibility(page,workspace):
     expect(page.get_by_role('cell',name='Inactive',exact=True)).to_be_visible()
     nav(page,'Overview')
     expect(page.get_by_text('Savings balance',exact=True)).to_be_visible()
+    expect(page.get_by_role('heading',name='Salary partition')).to_be_visible()
+    expect(page.get_by_role('heading',name='Salary allocation & split cash flow')).to_be_visible()
     for width in (320,375,768,1440):
         page.set_viewport_size({'width':width,'height':900})
         assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1')
+        if width<=720:
+            assert page.evaluate("getComputedStyle(document.querySelector('#nav')).position")=='fixed'
+            assert page.get_by_role('navigation').get_by_role('button',name='Overview',exact=True).is_visible()
     assert page.evaluate('localStorage.length===0 && sessionStorage.length===0')
     page.reload()
     expect(page.get_by_role('heading',name='Sign in',level=1)).to_be_visible()

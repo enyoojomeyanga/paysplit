@@ -4,6 +4,10 @@ PaySplit manages confirmed salary credits, internal savings goals and authorized
 
 **Not production ready.** External KYC, salary funding, SMTP and transfers have not been demonstrated end-to-end. No real money, live provider keys, or direct synthetic credit injection is permitted in the credential-mode deployment. External outbound dispatch is currently blocked by the unverified fee ceiling.
 
+## Quick local UI preview (synthetic only)
+
+Install Python 3.13 and the development dependencies, then run `python -m paysplit.local_preview`. This opens a disposable loopback demo without external service credentials. Do not deploy the launcher or enter real identity data. See [Figma interface notes](docs/FIGMA_INTERFACE.md).
+
 ## Start privately
 
 Install Python 3.13 and use a dedicated disposable PostgreSQL database. On Windows PowerShell:
