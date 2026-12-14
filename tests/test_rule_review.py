@@ -54,3 +54,22 @@ def test_review_ownership_eligibility_recipient(env):
     draft={**proposal,'active':False}
     r=rules.review(USER,'bank-review',**draft)
     assert not rules.save(USER,'bank-review',**draft,revision=r['revision'])['active']
+
+
+def test_operator_resolve_only_once_and_archived_guard(env):
+    from paysplit.recipient_cli import resolve_once
+    import sqlite3
+    store,ledger,rules=service(env)
+    cfg=Configuration(ledger)
+    d=cfg.create(USER,'beneficiary','Test recipient','Family')
+    provider=Mock()
+    provider.resolve_bank_account.return_value=RECIPIENT
+    resolve_once(ledger,provider,USER,d['id'],'058','0000000001')
+    resolve_once(ledger,provider,USER,d['id'],'058','0000000001')
+    provider.resolve_bank_account.assert_called_once()
+    cfg.archive(USER,d['id'])
+    with pytest.raises(DomainError):
+        resolve_once(ledger,provider,USER,d['id'],'058','0000000001')
+    provider.resolve_bank_account.assert_called_once()
+    with pytest.raises(sqlite3.IntegrityError):
+        Authorizations(ledger).approve(USER,d['id'],'058','0000000001','Sandbox Recipient')
