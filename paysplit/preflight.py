@@ -1,0 +1,147 @@
+"""Private, independently selectable sandbox readiness checks.
+
+No secret values, provider payloads, exception messages or user identifiers are
+printed. Default mode makes no network requests. Explicit probes are read-only
+or SMTP authentication only; no mail, identity check, wallet or transfer created.
+"""
+import argparse
+import json
+import os
+import smtplib
+import ssl
+from pathlib import Path
+
+from .auth import allowed_emails_from_env
+from .dojah import DojahSandbox
+from .hepaid_http import HePaidHTTP, HePaidError
+from .hepaid_webhooks import HePaidSignature
+from .mailer import SMTPMailer
+from .postgres import PostgresStore
+
+GROUPS={
+    'database':('DATABASE_URL',),
+    'smtp':('SMTP_HOST','SMTP_PORT','SMTP_USERNAME','SMTP_PASSWORD','SMTP_FROM','SMTP_TLS_MODE'),
+    'hepaid':('HEPAID_TEST_SECRET_KEY','HEPAID_PRODUCT_ID','HEPAID_ORGANIZATION_ID'),
+    'webhook':('HEPAID_WEBHOOK_SECRET',),
+    'dojah':('DOJAH_SANDBOX_APP_ID','DOJAH_SANDBOX_SECRET_KEY','DOJAH_SANDBOX_WIDGET_ID'),
+}
+
+def database_config():
+    from psycopg.conninfo import conninfo_to_dict
+    dsn=os.environ['DATABASE_URL']
+    parts=conninfo_to_dict(dsn)
+    if not parts.get('host') or not parts.get('dbname') or ',' in parts['host']:
+        raise ValueError('Direct database connection required')
+    if parts.get('sslmode')!='verify-full':
+        raise ValueError('Certificate-verified TLS required')
+    return PostgresStore(dsn,os.environ.get('PAYSPLIT_DB_SCHEMA','paysplit'))
+
+def database_probe(store):
+    with store.connect() as c:
+        c.execute('BEGIN')
+        c.execute('SET TRANSACTION READ ONLY')
+        if c.execute('SELECT 1').fetchone()[0]!=1:
+            raise RuntimeError()
+        for table in ('schema_version','auth_identities','hp_wallet_binding',
+                      'hepaid_inbox','hp_event_work','hp_mail_queue'):
+            if c.execute('SELECT to_regclass(?)',(table,)).fetchone()[0] is None:
+                return 'CONNECTED_SCHEMA_INCOMPLETE'
+        if c.execute('SELECT version FROM schema_version').fetchone()[0]!=1:
+            return 'CONNECTED_SCHEMA_VERSION_UNSUPPORTED'
+    return 'CONNECTED_SCHEMA_PRESENT'
+
+def smtp_probe(mailer):
+    context=ssl.create_default_context()
+    if mailer.mode=='ssl':
+        with smtplib.SMTP_SSL(mailer.host,mailer.port,timeout=10,context=context) as server:
+            server.login(mailer.username,mailer.password)
+    else:
+        with smtplib.SMTP(mailer.host,mailer.port,timeout=10) as server:
+            server.ehlo()
+            server.starttls(context=context)
+            server.ehlo()
+            server.login(mailer.username,mailer.password)
+    return 'AUTHENTICATED_NO_MAIL_SENT'
+
+def hepaid_config():
+    for k in ('HEPAID_PRODUCT_ID','HEPAID_ORGANIZATION_ID'):
+        PostgresStore._identifier(os.environ[k])
+    return HePaidHTTP.from_env()
+
+def hepaid_probe(client):
+    # The supplied API reference documents GET /product. Its exact response
+    # schema was not supplied. Do not infer ownership or expose the response.
+    client.product()
+    return 'READ_ACCEPTED_SCOPE_NOT_VERIFIED'
+
+def report(*,database=False,smtp=False,hepaid=False):
+    mode=(os.environ.get('PAYSPLIT_AUTH_MODE')=='smtp'
+        and os.environ.get('PAYSPLIT_WALLET_SANDBOX')=='1'
+        and not os.environ.get('PAYSPLIT_LOCAL_ONLY')
+        and not os.environ.get('PAYSPLIT_DEV_TOKENS'))
+    result={'mode':'SANDBOX' if mode else 'BLOCKED'}
+    checks={
+        'database':(database_config,database_probe if database else None),
+        'smtp':(SMTPMailer.from_env,smtp_probe if smtp else None),
+        'hepaid':(hepaid_config,hepaid_probe if hepaid else None),
+        'webhook':(lambda:HePaidSignature(os.environ['HEPAID_WEBHOOK_SECRET']),None),
+        'dojah':(DojahSandbox.from_env,None),
+    }
+    for name,(configure,probe) in checks.items():
+        missing=[k for k in GROUPS[name] if not os.environ.get(k,'').strip()]
+        if missing:
+            result[name]={'status':'MISSING','variables':missing}
+            continue
+        if not mode:
+            result[name]={'status':'BLOCKED_MODE'}
+            continue
+        try:
+            client=configure()
+        except Exception:
+            result[name]={'status':'INVALID_CONFIGURATION'}
+            continue
+        if probe is None:
+            result[name]={'status':'FORMAT_OK_NOT_CONNECTED'}
+            continue
+        try:
+            result[name]={'status':probe(client)}
+        except HePaidError as exc:
+            status='AUTH_REJECTED' if exc.status in (401,403) else 'PROBE_FAILED'
+            result[name]={'status':status}
+        except smtplib.SMTPAuthenticationError:
+            result[name]={'status':'AUTH_REJECTED'}
+        except Exception:
+            result[name]={'status':'PROBE_FAILED'}
+    try:
+        invited=allowed_emails_from_env()
+        result['invitations']={'status':'CONFIGURED' if invited else 'LOCAL_UNRESTRICTED'}
+    except Exception:
+        result['invitations']={'status':'INVALID_CONFIGURATION'}
+    return result
+
+def main():
+    parser=argparse.ArgumentParser(description='Private PaySplit preflight (sanitized output only)')
+    parser.add_argument('--env-file',required=True)
+    parser.add_argument('--database',action='store_true',help='Read-only database connectivity and schema check')
+    parser.add_argument('--smtp-auth',action='store_true',help='Authenticate to SMTP over TLS; send nothing')
+    parser.add_argument('--hepaid-read',action='store_true',help='GET /product only; use after confirming free test access')
+    args=parser.parse_args()
+    if not Path(args.env_file).is_file():
+        parser.error('Environment file unavailable')
+    try:
+        from dotenv import load_dotenv
+        # Do not interpolate secrets or emit parser diagnostics.
+        import logging
+        logging.getLogger('dotenv.main').disabled=True
+        load_dotenv(args.env_file,override=False,interpolate=False)
+        result=report(database=args.database,smtp=args.smtp_auth,hepaid=args.hepaid_read)
+    except Exception:
+        raise SystemExit('Preflight could not run. Check local dependencies and environment file privately.') from None
+    print(json.dumps(result,indent=2))
+    failed={'BLOCKED_MODE','MISSING','INVALID_CONFIGURATION','PROBE_FAILED','AUTH_REJECTED',
+            'CONNECTED_SCHEMA_INCOMPLETE','CONNECTED_SCHEMA_VERSION_UNSUPPORTED'}
+    if result['mode']!='SANDBOX' or any(isinstance(v,dict) and v['status'] in failed for v in result.values()):
+        raise SystemExit(1)
+
+if __name__=='__main__':
+    main()

@@ -35,6 +35,7 @@ Processes signed inbox events using real test verification, schedules consented 
 
 ## Validation and documentation
 
+- [Private service preflight and credential handling](docs/PRIVATE_PREFLIGHT.md)
 - [Free-tier deployment and activation runbook](docs/SANDBOX_DEPLOYMENT.md)
 - [Requirements and release gates](docs/RELEASE_READINESS.md)
 - [Payment architecture](docs/HEPAID_LEDGER.md)
