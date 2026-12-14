@@ -40,6 +40,16 @@ class Configuration:
                 for op in ('INSERT','UPDATE'):
                     c.execute('CREATE TRIGGER IF NOT EXISTS hp_archived_rule_'+op.lower()+' BEFORE '+op+' ON rules WHEN EXISTS(SELECT 1 FROM hp_destination_details WHERE destination_id=NEW.destination_id AND archived=1) BEGIN SELECT RAISE(ABORT,\'archived destination\'); END')
 
+            if hasattr(self.store,'schema'):
+                c.execute("""CREATE OR REPLACE FUNCTION hp_archived_recipient_guard() RETURNS trigger LANGUAGE plpgsql AS $guard$
+                    BEGIN IF EXISTS(SELECT 1 FROM hp_destination_details WHERE destination_id=NEW.destination_id AND archived=1)
+                    THEN RAISE EXCEPTION 'archived recipient' USING ERRCODE='23514'; END IF; RETURN NEW; END; $guard$""")
+                c.execute('DROP TRIGGER IF EXISTS hp_archived_recipient ON hp_recipient')
+                c.execute('CREATE TRIGGER hp_archived_recipient BEFORE INSERT OR UPDATE ON hp_recipient FOR EACH ROW EXECUTE FUNCTION hp_archived_recipient_guard()')
+            else:
+                for op in ('INSERT','UPDATE'):
+                    c.execute('CREATE TRIGGER IF NOT EXISTS hp_archived_recipient_'+op.lower()+' BEFORE '+op+' ON hp_recipient WHEN EXISTS(SELECT 1 FROM hp_destination_details WHERE destination_id=NEW.destination_id AND archived=1) BEGIN SELECT RAISE(ABORT,\'archived recipient\'); END')
+
     @staticmethod
     def validate(kind,name,category,target,description,narration):
         if kind not in CATEGORIES or category not in CATEGORIES[kind]:
