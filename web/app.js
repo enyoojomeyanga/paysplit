@@ -63,7 +63,33 @@ if(p==='Wallets'||p==='Beneficiaries'){
  n.append(card(kind==='wallet'?'Create wallet':'Create beneficiary draft',form(fields(),'Save',async d=>{await api('/wallet-ledger/destinations','POST',{kind,...payload(d)});show(p)})));
  return n;
 }
-if(p==='Split rules'){const [ds,rs]=await Promise.all([api('/destinations'),api('/rules')]);const n=card('Allocation rules',table(['Destination','Method','Value','Priority','State'],rs.map(r=>[r.destination_id,r.method,r.method==='fixed'?money(r.value):r.value/100+'%',r.priority,r.active?'Active':'Draft'])));if(ds.length)n.append(form([['destination','Destination','select',ds.map(x=>[x.id,x.kind+' · '+x.id])],['method','Allocation method','select',[['fixed','Fixed amount (kobo)'],['percentage','Percentage (basis points; 100 = 1%)']]],['value','Value','number'],['priority','Priority (1–10)','number'],['active','Rule state','select',[['false','Draft'],['true','Active']]]],'Save rule',async d=>{await api('/destinations/'+d.destination+'/rule','PUT',{method:d.method,value:amount(d.value),priority:amount(d.priority),active:d.active==='true'});show(p)}));return n}
+if(p==='Split rules'){
+ const [wallets,beneficiaries,rs]=await Promise.all([api('/wallet-ledger/destinations?kind=wallet'),api('/wallet-ledger/destinations?kind=beneficiary'),api('/rules')]);
+ const ds=[...wallets,...beneficiaries];
+ const n=card('Allocation rules',el('p','Review rule changes before saving. Changing a rule disables automatic consent until you authorize the updated set.'));
+ const list=el('div',null),editor=el('div',null);
+ function edit(initial={}){
+  editor.replaceChildren();
+  const review=el('div',null);
+  const selected=initial.destination_id||ds[0]?.id||'';
+  const controls=form([['destination','Destination','select',ds.map(x=>[x.id,x.name+' · '+x.kind]),false,selected],['method','Allocation method','select',[['fixed','Fixed amount (kobo)'],['percentage','Percentage (basis points; 100 = 1%)']],false,initial.method||'fixed'],['value','Value','number',null,false,String(initial.value??'')],['priority','Priority (1–10)','number',null,false,String(initial.priority??1)],['active','Rule state','select',[['false','Draft or inactive'],['true','Active']],false,initial.active?'true':'false']],'Review rule',async d=>{
+   const proposed={method:d.method,value:amount(d.value),priority:amount(d.priority),active:d.active==='true'};
+   const path='/wallet-ledger/destinations/'+d.destination+'/rule';
+   const r=await api(path+'/review','POST',proposed);
+   review.replaceChildren(card('Confirm rule details',el('p','Destination: '+r.destination_name),el('p','Allocation: '+(proposed.method==='fixed'?money(proposed.value):(proposed.value/100)+'% of original gross salary')),el('p','Priority: '+proposed.priority),el('p','State: '+(proposed.active?'Active':'Inactive')),el('p',r.changes_automatic_consent?'Automatic allocation consent will be disabled.':'No material rule change.'),actions(button('Confirm rule change',async()=>{await api(path+'/reviewed','PUT',{...proposed,revision:r.revision});show(p)}),button('Cancel review',()=>review.replaceChildren(),true))));
+  });
+  controls.addEventListener('input',()=>review.replaceChildren());
+  editor.append(controls,review);
+ }
+ function renderList(filter='all'){
+  const visible=rs.filter(r=>filter==='all'||(filter==='active'?r.active:!r.active));
+  list.replaceChildren(table(['Destination','Method','Value','Priority','State','Edit'],visible.map(r=>[ds.find(d=>d.id===r.destination_id)?.name||r.destination_id,r.method,r.method==='fixed'?money(r.value):r.value/100+'%',r.priority,r.active?'Active':'Inactive',button('Edit',()=>edit(r),true)])));
+ }
+ n.append(actions(button('All rules',()=>renderList(),true),button('Active rules',()=>renderList('active'),true),button('Inactive rules',()=>renderList('inactive'),true)),list);
+ renderList();
+ if(ds.length){n.append(card('Create or edit a rule',editor));edit()}else n.append(el('p','Create a wallet or beneficiary first.'));
+ return n;
+}
 if(p==='Run now'){const [receipts,rules,policy]=await Promise.all([api('/wallet-ledger/receipts'),api('/rules'),api('/wallet-ledger/automation')]);const destinations=await api('/destinations');const beneficiaries=rules.filter(r=>r.active&&destinations.some(d=>d.id===r.destination_id&&d.kind==='beneficiary'));const caps=beneficiaries.map(r=>['cap_'+r.destination_id,'Maximum fee (kobo) · '+r.destination_id,'number']);function capValues(d){return Object.fromEntries(beneficiaries.map(r=>[r.destination_id,amount(d['cap_'+r.destination_id])]))}const n=card('Automatic allocation',el('p',policy.enabled?'Enabled':'Disabled'),form(caps,'Authorize current rules',async d=>{await api('/wallet-ledger/automation','PUT',{fee_caps:capValues(d)});show(p)}),button('Disable automatic allocation',async()=>{await api('/wallet-ledger/automation','DELETE');show(p)},true));if(receipts.length)n.append(card('Manual run',form([['receipt_id','Confirmed salary','select',receipts.map(r=>[r.id,r.cycle+' · '+money(r.gross_minor)])],...caps],'Preview allocation',async d=>{const body={receipt_id:d.receipt_id,fee_caps:capValues(d)};const preview=await api('/wallet-ledger/preview','POST',body);n.append(card('Review before confirmation',el('p','Remaining after planned allocations: '+money(preview.remaining_minor)),table(['Destination','Requested','Fee cap','Status'],preview.rows.map(x=>[x.destination_id,money(x.requested_minor),money(x.fee_cap_minor),human(x.status)])),button('Confirm this allocation',async()=>{const run=await api('/wallet-ledger/runs','POST',{...body,revision:preview.revision});say('Run recorded: '+human(run.status));show('Transactions')})))})));else n.append(el('p','No confirmed salary receipts yet.'));return n}
 if(p==='Transactions'){
  const n=card('Transaction history',el('p','Dates filter UTC recording dates. Pending and reversed activity remains visible.'));

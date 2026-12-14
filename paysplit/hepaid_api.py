@@ -43,6 +43,16 @@ class DestinationDetails(BaseModel):
 class NewDestination(DestinationDetails):
     kind:Literal['wallet','beneficiary']
 
+class RuleProposal(BaseModel):
+    model_config=ConfigDict(extra='forbid',strict=True)
+    method:Literal['fixed','percentage']
+    value:Annotated[int,Field(strict=True,ge=1,le=MAX_MINOR)]
+    priority:Annotated[int,Field(strict=True,ge=1,le=10)]
+    active:bool=False
+
+class ReviewedRule(RuleProposal):
+    revision:Annotated[str,Field(pattern=r'^[a-f0-9]{64}$')]
+
 class Preferences(BaseModel):
     model_config=ConfigDict(extra='forbid',strict=True)
     salary_day:Annotated[int,Field(strict=True,ge=1,le=31)]
@@ -76,6 +86,8 @@ def register_wallet_api(app,ledger,auth,principal,bearer):
     Outbound(ledger).migrate()
     from .configuration import Configuration
     config=Configuration(ledger); config.migrate()
+    from .rule_review import RuleReview
+    rule_review=RuleReview(ledger)
     from .hepaid_worker import SCHEMA
     with store.tx() as c: c.execute(SCHEMA)
     User=Annotated[str,Depends(principal)]
@@ -277,3 +289,12 @@ def register_wallet_api(app,ledger,auth,principal,bearer):
             ids=c.execute("""SELECT d.id FROM destinations d LEFT JOIN hp_destination_details m ON m.destination_id=d.id
                 WHERE d.user_id=? AND COALESCE(m.archived,0)=0 ORDER BY d.id LIMIT 100""",(user_id,)).fetchall()
             return [config._detail(c,user_id,x['id']) for x in ids]
+
+
+    @app.post('/v1/wallet-ledger/destinations/{destination_id}/rule/review')
+    def review_rule(destination_id:PathId,body:RuleProposal,user:User):
+        return rule_review.review(user,destination_id,**body.model_dump())
+
+    @app.put('/v1/wallet-ledger/destinations/{destination_id}/rule/reviewed')
+    def save_reviewed_rule(destination_id:PathId,body:ReviewedRule,user:User):
+        return rule_review.save(user,destination_id,**body.model_dump())
