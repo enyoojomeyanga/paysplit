@@ -1,5 +1,5 @@
 """Preflight is local by default and redacts even hostile exception text."""
-from unittest.mock import Mock
+from unittest.mock import Mock, MagicMock
 import json
 import pytest
 from paysplit import preflight
@@ -67,7 +67,7 @@ def test_fixture_mode_never_connects(settings,monkeypatch):
 def test_smtp_auth_only(settings,monkeypatch,mode):
     mailer=preflight.SMTPMailer.from_env()
     mailer.mode=mode
-    connector=Mock()
+    connector=MagicMock()
     monkeypatch.setattr(preflight.smtplib,'SMTP_SSL' if mode=='ssl' else 'SMTP',connector)
     assert preflight.smtp_probe(mailer)=='AUTHENTICATED_NO_MAIL_SENT'
     session=connector.return_value.__enter__.return_value
@@ -77,7 +77,7 @@ def test_smtp_auth_only(settings,monkeypatch,mode):
     if mode=='starttls': session.starttls.assert_called_once()
 
 def test_db_read_probe_never_migrates():
-    store=Mock()
+    store=MagicMock()
     connection=store.connect.return_value.__enter__.return_value
     connection.execute.return_value.fetchone.return_value=[1]
     assert preflight.database_probe(store)=='CONNECTED_SCHEMA_PRESENT'
