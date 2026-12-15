@@ -35,10 +35,10 @@ class DojahSandbox:
     def _request(self,url,body=None):
         req=Request(url,method='POST' if body is not None else 'GET',
                     headers={'Authorization':self._secret,'AppId':self._app,'Accept':'application/json',
-                             'Content-Type':'application/json'},
+                             'Content-Type':'application/json','User-Agent':'PaySplit/1.0'},
                     data=json.dumps(body,separators=(',',':')).encode() if body is not None else None)
         try:
-            with self._opener.open(req,timeout=15) as response:
+            with self._opener.open(req,timeout=30) as response:
                 raw=response.read(MAX_BODY+1)
                 if len(raw)>MAX_BODY: raise KYCProviderError('RESPONSE_TOO_LARGE')
                 value=json.loads(raw.decode('utf-8'),object_pairs_hook=_unique,parse_constant=_bad_constant)
