@@ -65,6 +65,20 @@ def register_operations(app,ledger,auth,bearer,provisioning):
     @app.put('/v1/admin/profile')
     def edit_profile(body:AdminProfile,request:Request,credentials:Credential):
         return settings.edit_admin(identity(credentials),body.current_password,body.first_name,body.last_name,body.phone,peer(request))
+    if ledger.reconciliation:
+        from .hepaid_reconciliation import request_sync
+        @app.get('/v1/admin/wallet-ledger/reconciliation')
+        def reconciliation_status(admin:Admin,limit:Limit=50,offset:Offset=0):
+            with store.tx() as c:
+                store._one(c,'SELECT id FROM administrators WHERE id=? AND active=1',(admin,))
+                audit(c,'admin',admin,'hp_reconciliation_viewed','platform')
+                worker=dict(store._one(c,'SELECT last_started,last_finished,last_result FROM hp_poll_control WHERE id=1'))
+                wallets=[dict(r) for r in c.execute('''SELECT user_id,state,next_page,last_attempt,last_success,reason,due_at
+                    FROM hp_poll_checkpoint ORDER BY user_id LIMIT ? OFFSET ?''',(limit,offset))]
+                return {'worker':worker,'wallets':wallets}
+        @app.post('/v1/admin/wallet-ledger/reconciliation/{user_id}',status_code=202)
+        def queue_sync(user_id:PathId,admin:Admin):
+            return request_sync(store,admin,user_id)
     if provisioning is None: return
     payins=AdminPayins(ledger,provisioning.hepaid)
     payins.migrate()

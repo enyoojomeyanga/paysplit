@@ -50,3 +50,7 @@ Processes signed inbox events using real test verification, schedules consented 
 - [Notifications and guided pay-ins](docs/NOTIFICATIONS_OPERATIONS.md)
 
 Run `python -m pip install -r requirements-dev.txt -r requirements-auth.txt -r requirements-postgres.txt`, then `python -m pytest -q` and `node --check web/app.js`. PostgreSQL integration requires PAY_SPLIT_TEST_DATABASE_URL pointing at a disposable test database; tests create and remove dedicated test schemas. All financial amounts use integer kobo. The old SQLite synthetic demo remains a separate local-only path; never treat it as actual provider evidence. See existing build documents for prior milestones.
+
+### HePaid API reconciliation (sandbox)
+
+Use [the API reconciliation runbook](docs/API_RECONCILIATION.md) to run without an incoming HePaid webhook signing secret. The real provider-funded flow remains an acceptance gate; test fixtures do not establish provider readiness.

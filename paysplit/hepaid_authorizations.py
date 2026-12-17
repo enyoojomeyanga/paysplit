@@ -139,6 +139,10 @@ class Authorizations:
                 if datetime.fromisoformat(row['paid_at'])<datetime.fromisoformat(p['effective_at']): continue
                 user=row['user_id']
                 if not self.store._one(c,'SELECT eligible FROM users WHERE id=?',(user,))['eligible']: continue
+                if not self.ledger.reconciliation_ready(c,user): continue
+                if self.ledger.reconciliation:
+                    activated=self.store._one(c,'SELECT activated_at FROM hp_poll_control WHERE id=1')[0]
+                    if datetime.fromisoformat(row['paid_at']).timestamp()<activated: continue
                 caps=json.loads(p['fee_caps'])
                 try:
                     valid=self._snapshot(c,user,caps)==p['snapshot']
