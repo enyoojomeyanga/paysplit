@@ -92,8 +92,9 @@ def create_app(store: Store, tokens: dict[str,str] | None = None, *, webhook=Non
     if provisioning is not None and (onboarding is None or wallet_ledger is None or provisioning.kyc is not onboarding or provisioning.ledger is not wallet_ledger):
         raise ValueError('Provisioning requires matching KYC and wallet ledger')
     if wallet_ledger is not None:
-        if auth is None or wallet_ledger.store is not store or payments is not None or hepaid_inbox is None:
-            raise ValueError('Wallet ledger requires isolated credential and HePaid inbox mode')
+        if (auth is None or wallet_ledger.store is not store or payments is not None
+                or (hepaid_inbox is None)!=wallet_ledger.reconciliation):
+            raise ValueError('Wallet ledger requires isolated credential and exactly one synchronization mode')
         with store.connect() as c:
             if c.execute('SELECT 1 FROM salary_receipts LIMIT 1').fetchone() or c.execute('SELECT 1 FROM collection_bindings LIMIT 1').fetchone():
                 raise ValueError('Dedicated wallet-mode database required')
@@ -151,7 +152,7 @@ def create_app(store: Store, tokens: dict[str,str] | None = None, *, webhook=Non
     @app.get('/health')
     def health():
         with store.connect() as c: c.execute('SELECT 1').fetchone()
-        return {'status':'ok','environment':'wallet-sandbox' if wallet_ledger is not None else 'local-development'}
+        return {'status':'ok','environment':'wallet-sandbox' if wallet_ledger is not None else 'local-development',**({'sync_mode':'reconciliation' if wallet_ledger.reconciliation else 'webhook'} if wallet_ledger is not None else {})}
     @app.get('/v1/me/balances',response_model=BalanceOut)
     def balances(user: User):
         with store.connect() as c:
@@ -250,6 +251,14 @@ def create_app(store: Store, tokens: dict[str,str] | None = None, *, webhook=Non
             except WebhookError as exc:
                 return JSONResponse(status_code=exc.status,content={'error':{'code':exc.code}})
     if wallet_ledger is not None:
+        if wallet_ledger.reconciliation:
+            from .hepaid_reconciliation import Reconciliation
+            # Initialize the additive poll schema without provider requests.
+            # Use the same trusted product configuration as provisioning.
+            if provisioning is None: raise ValueError('Reconciliation requires trusted provisioning')
+            wallet_ledger.migrate()
+            Reconciliation(wallet_ledger,provisioning.hepaid,product_id=provisioning.product_id,
+                           organization_id=provisioning.organization_id).migrate()
         # Do not advertise legacy financial projections that omit wallet-mode activity.
         legacy_paths={
             '/v1/salary-receipts','/v1/salary-receipts/{receipt_id}/preview',
@@ -280,7 +289,12 @@ def app_from_env():
         from .postgres import PostgresStore
         if os.environ.get('PAYSPLIT_LOCAL_ONLY')=='1' or os.environ.get('PAYSPLIT_DEV_TOKENS'):
             raise RuntimeError('Fixture configuration prohibited in credential mode')
-        store=PostgresStore(os.environ['DATABASE_URL'],os.environ.get('PAYSPLIT_DB_SCHEMA','paysplit'))
+        from .hepaid_sync import sync_mode
+        if os.environ.get('PAYSPLIT_WALLET_SANDBOX')=='1' and sync_mode()=='reconciliation':
+            from .preflight import database_config
+            store=database_config()
+        else:
+            store=PostgresStore(os.environ['DATABASE_URL'],os.environ.get('PAYSPLIT_DB_SCHEMA','paysplit'))
         if store.health()!=1:
             raise RuntimeError('Run PostgreSQL migration before starting')
         auth=Auth(store,SMTPMailer.from_env(),allowed_emails=allowed_emails_from_env())
@@ -291,8 +305,12 @@ def app_from_env():
             from .dojah import DojahSandbox
             from .onboarding import Onboarding
             from .provisioning import Provisioning
-            ledger=WalletLedger(store)
-            inbox=HePaidInbox(store,HePaidSignature(os.environ['HEPAID_WEBHOOK_SECRET']))
+            from .sandbox import check_configuration
+            from .hepaid_sync import sync_mode
+            check_configuration()
+            reconcile=sync_mode()=='reconciliation'
+            ledger=WalletLedger(store,reconciliation=reconcile)
+            inbox=None if reconcile else HePaidInbox(store,HePaidSignature(os.environ['HEPAID_WEBHOOK_SECRET']))
             onboarding=Onboarding(store,DojahSandbox.from_env())
             provisioning=Provisioning(onboarding,ledger,HePaidHTTP.from_env(),
                 product_id=os.environ['HEPAID_PRODUCT_ID'],organization_id=os.environ['HEPAID_ORGANIZATION_ID'])

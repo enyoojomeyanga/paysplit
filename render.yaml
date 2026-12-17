@@ -37,8 +37,12 @@ services:
         sync: false
       - key: HEPAID_TEST_SECRET_KEY
         sync: false
-      - key: HEPAID_WEBHOOK_SECRET
-        sync: false
+      - key: HEPAID_SYNC_MODE
+        value: reconciliation
+      - key: HEPAID_REQUEST_TIMEOUT_SECONDS
+        value: "30"
+      - key: HEPAID_POLL_PAGE_SIZE
+        value: "25"
       - key: HEPAID_PRODUCT_ID
         sync: false
       - key: HEPAID_ORGANIZATION_ID

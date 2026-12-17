@@ -12,6 +12,7 @@ import ssl
 from pathlib import Path
 
 from .auth import allowed_emails_from_env
+from .hepaid_sync import sync_mode,polling_settings
 from .dojah import DojahSandbox
 from .hepaid_http import HePaidHTTP, HePaidError
 from .hepaid_webhooks import HePaidSignature
@@ -42,8 +43,11 @@ def database_probe(store):
         c.execute('SET TRANSACTION READ ONLY')
         if c.execute('SELECT 1').fetchone()[0]!=1:
             raise RuntimeError()
-        for table in ('schema_version','auth_identities','hp_wallet_binding',
-                      'hepaid_inbox','hp_event_work','hp_mail_queue'):
+        tables=('schema_version','auth_identities','hp_wallet_binding','hepaid_inbox','hp_event_work','hp_mail_queue')
+        if sync_mode()=='reconciliation':
+            from .hepaid_reconciliation import TABLES
+            tables+=TABLES
+        for table in tables:
             if c.execute('SELECT to_regclass(?)',(table,)).fetchone()[0] is None:
                 return 'CONNECTED_SCHEMA_INCOMPLETE'
         if c.execute('SELECT version FROM schema_version').fetchone()[0]!=1:
@@ -71,7 +75,11 @@ def hepaid_config():
 def hepaid_probe(client):
     # The supplied API reference documents GET /product. Its exact response
     # schema was not supplied. Do not infer ownership or expose the response.
-    client.product()
+    data=client.product()
+    if sync_mode()=='reconciliation':
+        if not isinstance(data,dict) or (data.get('mode'),data.get('productId'),data.get('organizationId'))!=('Test',os.environ['HEPAID_PRODUCT_ID'],os.environ['HEPAID_ORGANIZATION_ID']):
+            raise HePaidError('configured_scope_mismatch')
+        return 'TEST_PRODUCT_SCOPE_VERIFIED'
     return 'READ_ACCEPTED_SCOPE_NOT_VERIFIED'
 
 def report(*,database=False,smtp=False,hepaid=False):
@@ -80,6 +88,12 @@ def report(*,database=False,smtp=False,hepaid=False):
         and not os.environ.get('PAYSPLIT_LOCAL_ONLY')
         and not os.environ.get('PAYSPLIT_DEV_TOKENS'))
     result={'mode':'SANDBOX' if mode else 'BLOCKED'}
+    try:
+        sync=sync_mode()
+        if sync=='reconciliation': polling_settings()
+    except ValueError:
+        sync=None;mode=False;result['mode']='BLOCKED'
+    result['sync_mode']=sync
     checks={
         'database':(database_config,database_probe if database else None),
         'smtp':(SMTPMailer.from_env,smtp_probe if smtp else None),
@@ -88,6 +102,9 @@ def report(*,database=False,smtp=False,hepaid=False):
         'dojah':(DojahSandbox.from_env,None),
     }
     for name,(configure,probe) in checks.items():
+        if name=='webhook' and sync=='reconciliation' and mode:
+            result[name]={'status':'NOT_REQUIRED_API_RECONCILIATION'}
+            continue
         missing=[k for k in GROUPS[name] if not os.environ.get(k,'').strip()]
         if missing:
             result[name]={'status':'MISSING','variables':missing}

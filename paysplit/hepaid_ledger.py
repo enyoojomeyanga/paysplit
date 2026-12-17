@@ -44,8 +44,9 @@ SCHEMA=(
 )
 
 class WalletLedger:
-    def __init__(self,store):
+    def __init__(self,store,*,reconciliation=False):
         self.store=store
+        self.reconciliation=reconciliation
 
     def migrate(self):
         with self.store.tx() as c:
@@ -90,27 +91,47 @@ class WalletLedger:
             b=self._binding(c,user)
         expected=AccountExpectation('wallet',b['reference'],b['provider_id'],user,b['product_id'],b['organization_id'])
         evidence=review_inbox(self.store,client,event_id,expected)
+        with self.store.tx() as c:
+            receipt=self._apply_credit(c,user,expected,evidence)
+            self._event(c,event_id,'credit:'+receipt)
+            return receipt
+
+    def _apply_credit(self,c,user,expected,evidence):
+        b=self._binding(c,user)
+        if (b['reference'],b['provider_id'],b['product_id'],b['organization_id'])!=(
+                expected.reference,expected.provider_id,expected.product_id,expected.organization_id) or evidence.account_reference!=b['reference']:
+            raise DomainError('WALLET_BINDING_CONFLICT')
         paid=datetime.fromisoformat(evidence.paid_at)
         if paid.timestamp()>datetime.now(timezone.utc).timestamp()+300:
             raise DomainError('FUTURE_CONFIRMATION')
         cycle=paid.astimezone(timezone(timedelta(hours=1))).strftime('%Y-%m')
-        with self.store.tx() as c:
-            self._binding(c,user)
-            old=c.execute('SELECT * FROM hp_credit WHERE reference=? OR provider_id=?',(evidence.reference,evidence.provider_id)).fetchone()
-            values=(user,evidence.reference,evidence.provider_id,cycle,evidence.gross_minor,evidence.fee_minor,
-                    evidence.available_credit_minor,evidence.organization_fee_minor,evidence.paid_at)
-            if old:
-                if tuple(old[k] for k in ('user_id','reference','provider_id','cycle','gross','fee','net','organization_fee','paid_at'))!=values:
-                    raise DomainError('CREDIT_CONFLICT')
-                receipt=old['id']
-            else:
-                receipt='hp-'+uuid4().hex
-                c.execute('INSERT INTO hp_credit VALUES (?,?,?,?,?,?,?,?,?,?)',(receipt,*values))
-                if evidence.available_credit_minor:
-                    self.store._post(c,'hp-credit:'+receipt,'clearing','salary:'+user,evidence.available_credit_minor)
-            c.execute('INSERT OR IGNORE INTO notifications(user_id,event,reference) VALUES (?,?,?)',(user,'salary_received',receipt))
-            self._event(c,event_id,'credit:'+receipt)
-            return receipt
+        old=c.execute('SELECT * FROM hp_credit WHERE reference=? OR provider_id=?',(evidence.reference,evidence.provider_id)).fetchall()
+        values=(user,evidence.reference,evidence.provider_id,cycle,evidence.gross_minor,evidence.fee_minor,
+                evidence.available_credit_minor,evidence.organization_fee_minor,evidence.paid_at)
+        if old:
+            if len(old)!=1 or tuple(old[0][k] for k in ('user_id','reference','provider_id','cycle','gross','fee','net','organization_fee'))!=values[:-1] or datetime.fromisoformat(old[0]['paid_at'])!=paid:
+                raise DomainError('CREDIT_CONFLICT')
+            receipt=old[0]['id']
+        else:
+            receipt='hp-'+uuid4().hex
+            c.execute('INSERT INTO hp_credit VALUES (?,?,?,?,?,?,?,?,?,?)',(receipt,*values))
+            if evidence.available_credit_minor:
+                self.store._post(c,'hp-credit:'+receipt,'clearing','salary:'+user,evidence.available_credit_minor)
+        c.execute('INSERT OR IGNORE INTO notifications(user_id,event,reference) VALUES (?,?,?)',(user,'salary_received',receipt))
+        return receipt
+
+    def reconciliation_ready(self,c,user):
+        if not self.reconciliation:
+            return True
+        row=c.execute('SELECT state,last_success FROM hp_poll_checkpoint WHERE user_id=?',(user,)).fetchone()
+        # A database-backed freshness gate applies to both manual and automatic
+        # new executions. An incomplete scan or unknown balance is not available.
+        return bool(row and row['state']=='ready' and row['last_success'] is not None
+                    and 0<=datetime.now(timezone.utc).timestamp()-row['last_success']<=900)
+
+    def require_reconciliation(self,c,user):
+        if not self.reconciliation_ready(c,user):
+            raise DomainError('RECONCILIATION_REQUIRED')
 
     def _event(self,c,event_id,effect):
         old=c.execute('SELECT effect FROM hp_applied_event WHERE event_id=?',(event_id,)).fetchone()
@@ -137,6 +158,7 @@ class WalletLedger:
         with self.store.connect() as c:
             c.execute('BEGIN')
             self.store._eligible(c,user)
+            self.require_reconciliation(c,user)
             receipt=self.store._one(c,'SELECT * FROM hp_credit WHERE id=? AND user_id=?',(receipt_id,user))
             if c.execute('SELECT 1 FROM hp_run WHERE user_id=? AND cycle=?',(user,receipt['cycle'])).fetchone(): raise DomainError('CYCLE_ALREADY_CLAIMED')
             rules=self.store._active_rules(c,user)
@@ -164,6 +186,7 @@ class WalletLedger:
         if old:
             if old['receipt_id']!=receipt_id: raise DomainError('CYCLE_ALREADY_CLAIMED')
             return old['id']
+        self.require_reconciliation(c,user)
         rules=self.store._active_rules(c,user)
         if not rules: raise DomainError('NO_ACTIVE_RULES')
         if expected_revision is not None and self._preview(c,user,receipt,rules,fee_caps)['revision']!=expected_revision:
@@ -186,6 +209,7 @@ class WalletLedger:
         rows=c.execute('SELECT a.*,i.actual_fee FROM hp_allocation a LEFT JOIN hp_intent i ON i.allocation_id=a.id WHERE a.run_id=? ORDER BY a.position',(run,)).fetchall()
         if any(a['status']=='reserved' for a in rows): return
         if not self.store._one(c,'SELECT eligible FROM users WHERE id=?',(user,))['eligible']: return
+        if not self.reconciliation_ready(c,user): return
         # Reversed principal is restored to salary, not automatically reallocated.
         used=sum(a['requested']+(a['actual_fee'] or 0) for a in rows if a['status'] in ('successful','reversed'))
         remaining=r['net']-used
@@ -235,29 +259,42 @@ class WalletLedger:
                                     a['account_name'],b['reference'],b['product_id'],b['organization_id'])
         e=review_inbox(self.store,client,event_id,expected)
         with self.store.tx() as c:
-            a=self.store._one(c,query,(allocation_id,user))
-            if e.fee_minor>a['fee_cap']: raise DomainError('FEE_EXCEEDS_AUTHORIZATION')
-            if a['provider_id'] is not None and (a['provider_id'],a['actual_fee'])!=(e.provider_id,e.fee_minor):
-                raise DomainError('TRANSFER_EVIDENCE_CONFLICT')
-            old=a['status']; principal=a['requested']; cap=a['fee_cap']; fee=e.fee_minor
-            status={'Succeeded':'successful','Failed':'failed','Reversed':'reversed'}.get(e.status)
-            if status is None: raise DomainError('OUTCOME_UNRESOLVED')
-            salary='salary:'+user; reserved='reserved:'+user
-            if old=='reserved':
-                debit=principal+fee if status=='successful' else fee if status=='reversed' else 0
-                if debit: self.store._post(c,'hp-settle:'+allocation_id,reserved,'clearing',debit)
-                release=principal+cap-debit
-                if release: self.store._post(c,'hp-release:'+allocation_id,reserved,salary,release)
-                c.execute('UPDATE hp_intent SET provider_id=?,actual_fee=? WHERE allocation_id=?',(e.provider_id,fee,allocation_id))
-            elif old=='successful' and status=='reversed':
-                self.store._post(c,'hp-reverse:'+allocation_id,'clearing',salary,principal)
-            elif old!=status:
-                raise DomainError('TERMINAL_OUTCOME_CONFLICT')
-            c.execute('UPDATE hp_allocation SET status=? WHERE id=?',(status,allocation_id))
-            c.execute('INSERT OR IGNORE INTO notifications(user_id,event,reference) VALUES (?,?,?)',(user,'hp_payout_'+status,allocation_id))
+            status=self._apply_outcome(c,user,allocation_id,expected,e)
             self._event(c,event_id,'transfer:'+allocation_id)
-            self._advance(c,a['run_id'])
             return status
+
+    def _apply_outcome(self,c,user,allocation_id,expected,e):
+        b=self._binding(c,user)
+        query='''SELECT a.*,i.reference,i.bank_code,i.account_number,i.account_name,i.provider_id,i.actual_fee,r.user_id
+            FROM hp_allocation a JOIN hp_intent i ON i.allocation_id=a.id JOIN hp_run r ON r.id=a.run_id
+            WHERE a.id=? AND r.user_id=?'''
+        a=self.store._one(c,query,(allocation_id,user))
+        current=TransferExpectation(a['reference'],a['requested'],a['bank_code'],a['account_number'],
+                                    a['account_name'],b['reference'],b['product_id'],b['organization_id'])
+        if current!=expected or e.reference!=expected.reference:
+            raise DomainError('TRANSFER_EVIDENCE_CONFLICT')
+        if e.fee_minor>a['fee_cap']: raise DomainError('FEE_EXCEEDS_AUTHORIZATION')
+        if a['provider_id'] is not None and (a['provider_id'],a['actual_fee'])!=(e.provider_id,e.fee_minor):
+            raise DomainError('TRANSFER_EVIDENCE_CONFLICT')
+        old=a['status']; principal=a['requested']; cap=a['fee_cap']; fee=e.fee_minor
+        status={'Succeeded':'successful','Failed':'failed','Reversed':'reversed'}.get(e.status)
+        if status is None: raise DomainError('OUTCOME_UNRESOLVED')
+        salary='salary:'+user; reserved='reserved:'+user
+        if old=='reserved':
+            debit=principal+fee if status=='successful' else fee if status=='reversed' else 0
+            if debit: self.store._post(c,'hp-settle:'+allocation_id,reserved,'clearing',debit)
+            release=principal+cap-debit
+            if release: self.store._post(c,'hp-release:'+allocation_id,reserved,salary,release)
+            c.execute('UPDATE hp_intent SET provider_id=?,actual_fee=? WHERE allocation_id=?',(e.provider_id,fee,allocation_id))
+        elif old=='successful' and status=='reversed':
+            self.store._post(c,'hp-reverse:'+allocation_id,'clearing',salary,principal)
+        elif old!=status:
+            raise DomainError('TERMINAL_OUTCOME_CONFLICT')
+        c.execute('UPDATE hp_allocation SET status=? WHERE id=?',(status,allocation_id))
+        c.execute('INSERT OR IGNORE INTO notifications(user_id,event,reference) VALUES (?,?,?)',(user,'hp_payout_'+status,allocation_id))
+        self._advance(c,a['run_id'])
+        return status
+
 
     def report(self,user,run):
         with self.store.connect() as c:

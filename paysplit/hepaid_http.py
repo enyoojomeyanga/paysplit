@@ -70,7 +70,8 @@ class HePaidHTTP:
 
     @classmethod
     def from_env(cls):
-        return cls(os.environ['HEPAID_TEST_SECRET_KEY'])
+        from .hepaid_sync import integer_setting
+        return cls(os.environ['HEPAID_TEST_SECRET_KEY'],timeout=integer_setting('HEPAID_REQUEST_TIMEOUT_SECONDS',10,1,30))
 
     def _request(self, method, url, *, key=None, body=None):
         # Only the fixed, documented sandbox host and routes are reachable.
@@ -97,7 +98,7 @@ class HePaidHTTP:
                 raise ValueError('Invalid idempotency key')
         else:
             raise ValueError('Unsupported method')
-        headers={'Authorization':'Bearer '+self._secret,'Accept':'application/json'}
+        headers={'Authorization':'Bearer '+self._secret,'Accept':'application/json','User-Agent':'PaySplit/1.0'}
         if key:
             headers['Idempotency-Key']=key
         payload=None

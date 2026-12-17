@@ -1,6 +1,7 @@
 """Explicit bounded sandbox entry points. Never starts an external transfer."""
 import argparse
 import os
+from .hepaid_sync import sync_mode,polling_settings
 from pathlib import Path
 
 REQUIRED=('DATABASE_URL','SMTP_HOST','SMTP_PORT','SMTP_USERNAME','SMTP_PASSWORD','SMTP_FROM',
@@ -12,11 +13,13 @@ def check_configuration():
         raise ValueError('Explicit wallet sandbox mode required')
     if os.environ.get('PAYSPLIT_LOCAL_ONLY') or os.environ.get('PAYSPLIT_DEV_TOKENS'):
         raise ValueError('Fixture configuration prohibited')
-    missing=[k for k in REQUIRED if not os.environ.get(k,'').strip()]
+    mode=sync_mode()
+    if mode=='reconciliation': polling_settings()
+    missing=[k for k in REQUIRED if (k!='HEPAID_WEBHOOK_SECRET' or mode=='webhook') and not os.environ.get(k,'').strip()]
     if missing: raise ValueError('Missing settings: '+', '.join(missing))
     from .hepaid_contract import validate_test_secret
     validate_test_secret(os.environ['HEPAID_TEST_SECRET_KEY'])
-    if not os.environ['HEPAID_WEBHOOK_SECRET'].startswith('whsec_'):
+    if mode=='webhook' and not os.environ['HEPAID_WEBHOOK_SECRET'].startswith('whsec_'):
         raise ValueError('Webhook secret format invalid')
     if os.environ['SMTP_TLS_MODE'] not in ('ssl','starttls'):
         raise ValueError('TLS required')
@@ -34,7 +37,7 @@ def main():
     if a.env_file:
         from dotenv import load_dotenv
         if not Path(a.env_file).is_file(): p.error('Environment file unavailable')
-        load_dotenv(a.env_file,override=False)
+        load_dotenv(a.env_file,override=False,interpolate=False)
     try:
         check_configuration()
     except ValueError as exc:
@@ -46,7 +49,11 @@ def main():
         return
     try:
         from .postgres import PostgresStore
-        store=PostgresStore(os.environ['DATABASE_URL'],os.environ.get('PAYSPLIT_DB_SCHEMA','paysplit'))
+        if sync_mode()=='reconciliation':
+            from .preflight import database_config
+            store=database_config()
+        else:
+            store=PostgresStore(os.environ['DATABASE_URL'],os.environ.get('PAYSPLIT_DB_SCHEMA','paysplit'))
         if a.action=='migrate':
             store.migrate()
             from .api import app_from_env
@@ -64,6 +71,10 @@ def main():
             return
         from .api import app_from_env
         app_from_env() # check dedicated DB and initialize required schema
+        if sync_mode()=='reconciliation':
+            from .hepaid_polling import run_pass
+            print(run_pass(store,limit=a.limit,send_notices=a.send_notices))
+            return
         from .hepaid_ledger import WalletLedger
         from .hepaid_http import HePaidHTTP
         from .hepaid_worker import EventWorker

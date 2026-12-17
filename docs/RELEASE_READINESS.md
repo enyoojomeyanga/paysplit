@@ -53,3 +53,13 @@ Legend: **Built** = substantive local implementation with regression coverage, f
 
 ## Delivery evidence
 PR #1–#15 are merged with their branch checks passing. This candidate adds UI and startup integration. Record its combined CI results before merge. Keep the PR links and CI logs as evidence; do not add unexecuted scenarios to passed-test counts. Actual third-party credentials and payments are not configured. Submission still requires a verified live test URL, demo recording, repository and tool-choice reasoning.
+
+## Reconciliation-mode amendment
+
+The API reconciliation candidate replaces the mandatory incoming webhook delivery
+with independently verified provider wallet statements and transaction queries.
+See [API reconciliation](API_RECONCILIATION.md). FR-18 and FR-32 remain subject
+to genuine simulator funding and sandbox acceptance; FR-32's reference to the
+provider event flow requires documenting the substitution. Real external
+dispatch is still blocked by unverified fee/authority requirements. The new
+worker has no provider dispatch call. Existing visual assets are unchanged.

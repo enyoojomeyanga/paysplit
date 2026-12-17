@@ -1,8 +1,7 @@
 """Persistent outbound orchestration. Only a local synthetic transport can send.
 
 The real HePaid adapter has no documented enforceable fee ceiling. No production
-or external transfer can be initiated through this module. Signed events and
-independent evidence remain the only route to financial settlement.
+or external transfer can be initiated through this module. Only independently verified financial evidence can settle a transfer.
 """
 import json
 from .domain import DomainError,minor
@@ -209,7 +208,8 @@ def main():
     parser.add_argument('--sandbox-prepare-only',action='store_true',required=True)
     parser.add_argument('--limit',type=int,default=20)
     args=parser.parse_args()
-    if not 1<=args.limit<=100 or os.environ.get('PAYSPLIT_AUTH_MODE')!='smtp' or os.environ.get('PAYSPLIT_LOCAL_ONLY')=='1' or os.environ.get('PAYSPLIT_DEV_TOKENS'):
+    from .hepaid_sync import sync_mode
+    if sync_mode()!='webhook' or not 1<=args.limit<=100 or os.environ.get('PAYSPLIT_AUTH_MODE')!='smtp' or os.environ.get('PAYSPLIT_LOCAL_ONLY')=='1' or os.environ.get('PAYSPLIT_DEV_TOKENS'):
         parser.error('Isolated sandbox credential configuration and limit 1–100 required')
     try:
         store=PostgresStore(os.environ['DATABASE_URL'],os.environ.get('PAYSPLIT_DB_SCHEMA','paysplit'))

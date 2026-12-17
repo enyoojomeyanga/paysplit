@@ -23,6 +23,7 @@ class EventWorker:
     def __init__(self,ledger,client,*,clock=time.time,lease_seconds=90,max_attempts=5):
         if type(lease_seconds) is not int or not 1<=lease_seconds<=3600 or type(max_attempts) is not int or not 1<=max_attempts<=20:
             raise ValueError('Invalid worker settings')
+        if ledger.reconciliation: raise ValueError('Signed-event worker prohibited in reconciliation mode')
         self.ledger,self.store,self.client=ledger,ledger.store,client
         self.clock,self.lease_seconds,self.max_attempts=clock,lease_seconds,max_attempts
 
@@ -109,7 +110,8 @@ def main():
     parser.add_argument('--sandbox-review',action='store_true',required=True)
     parser.add_argument('--limit',type=int,default=20)
     args=parser.parse_args()
-    if not 1<=args.limit<=100 or os.environ.get('PAYSPLIT_AUTH_MODE')!='smtp':
+    from .hepaid_sync import sync_mode
+    if sync_mode()!='webhook' or not 1<=args.limit<=100 or os.environ.get('PAYSPLIT_AUTH_MODE')!='smtp':
         parser.error('Sandbox credential mode and a limit of 1–100 required')
     try:
         store=PostgresStore(os.environ['DATABASE_URL'],os.environ.get('PAYSPLIT_DB_SCHEMA','paysplit'))

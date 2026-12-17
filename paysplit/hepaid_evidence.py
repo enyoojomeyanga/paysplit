@@ -4,7 +4,7 @@ Expectations must come from trusted persisted provisioning/dispatch records, nev
 from a webhook or customer request. This module does not post, reserve or dispatch.
 """
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime,timezone
 from .hepaid_http import HePaidError
 
 MAX_MINOR=10_000_000_000
@@ -157,7 +157,7 @@ def review_credit(client,event,expected):
     verified=credit_fields(client.verify(signed[0]),expected)
     require(signed==verified)
     ref,pid,gross,fee,net,org_fee,paid_at=verified
-    return CreditEvidence(ref,pid,expected.reference,gross,fee,net,org_fee,paid_at.isoformat())
+    return CreditEvidence(ref,pid,expected.reference,gross,fee,net,org_fee,paid_at.astimezone(timezone.utc).isoformat())
 
 EVENT_STATUS={'transfer.succeeded':'Succeeded','transfer.failed':'Failed','transfer.reversed':'Reversed'}
 
@@ -214,3 +214,31 @@ def review_inbox(store,client,event_id,expected):
     if isinstance(expected,TransferExpectation):
         return review_transfer(client,event,expected)
     raise HePaidError('trusted_expectation_required')
+
+
+def review_api_credit(client,movement,expected):
+    """Reconcile a provider statement TopUp with independent gateway evidence.
+
+    Never derive the owner from the movement. Statement movement ID and payment
+    transaction ID are separate; the transaction reference is their join key.
+    """
+    require(expected.kind=='wallet')
+    movement=obj(movement)
+    require(movement.get('type')=='TopUp','unsupported_movement')
+    ref=text(movement.get('reference'))
+    # The current documented wallet source must match explicitly, not merely
+    # differ from Checkout. Unknown source contracts require provider review.
+    data=obj(client.verify(ref))
+    require(data.get('source')=='Wallet','unknown_wallet_payment_source')
+    verified=credit_fields(data,expected)
+    transaction_ref,pid,gross,fee,net,org_fee,paid_at=verified
+    require(ref==transaction_ref and minor(movement.get('amount'))==net
+            and minor(movement.get('fee'))==fee,'statement_payment_mismatch')
+    timestamp(movement.get('createdAt'))
+    return CreditEvidence(ref,pid,expected.reference,gross,fee,net,org_fee,
+                          paid_at.astimezone(timezone.utc).isoformat())
+
+
+def review_api_transfer(client,expected):
+    pid,status,amount,fee,restored,retained=transfer_fields(client.transfer(expected.reference),expected)
+    return TransferEvidence(expected.reference,pid,status,amount,fee,restored,retained,False)
