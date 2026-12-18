@@ -14,6 +14,22 @@ Authenticated verified-email customer saves Nigeria country and normalized mobil
 
 DojahSandbox uses only sandbox.dojah.io, TLS verification, no redirects, raw Authorization and AppId headers. Hosted flow is configured in the dashboard; verify that its mode is sandbox and mandatory fraud checks (identity, liveness, face match and user data match) are active before use. The provider's response sample includes inconsistent verification_type examples and does not expand the government_data object; the strict mapper is a candidate contract, must be validated against actual sandbox output. It is intentionally fail-closed. No credential or real identity submitted during development.
 
+Sandbox result retrieval can return an `entity` envelope rather than the flat
+EasyOnboard record shown in the reference. The client now accepts an intact
+record at the root, `entity`, or `entity.data` only when its reference exactly
+matches the saved session and the record has its own verification status. It
+rejects conflicting references, ambiguous records and failed outer envelopes;
+it never combines partial evidence or treats outer request success as identity
+approval. The existing identity, liveness and customer-name requirements remain
+unchanged. Result reads have a 4 MiB cap for embedded evidence, and the server
+logs fixed diagnostics or an HTTP status without provider payloads or secrets.
+The observed sandbox HTTP 200 with a nested entity establishes connectivity,
+not the contents of the record or successful account provisioning. Reuse the
+existing session with Refresh verification after upgrading; do not resubmit
+real identity information. If a sandbox mock returns a different name, use an
+authorized synthetic test account matching the provider's mock identity rather
+than weakening name matching or altering real identity records.
+
 ## Provisioning
 After approved status, explicit provisioning request independently reads KYC again, checks names and selected ID, and uses the exact unmasked verified identifier if available. Dojah lookup examples show that BVN can be masked and NIN may not be returned. In those cases provisioning remains blocked; no guessing, alternate unverified identifier, or storage of raw number. Verify the actual hosted-flow response and permitted secure handoff with provider before enabling. HePaid uses stable per-user wallet reference and idempotency key, verifies test product/organization, owner, wallet status and funding account details, then binds the one segregated provider wallet. The response contains bank details only for the authenticated owner. No customer.phone passed to HePaid to avoid personal-wallet linking. Provisioning is request-driven after KYC, not yet an automatic background job. Concurrency/revocation between network submission and local binding requires reconciliation; stable key limits duplicate remote creation but does not prove remote idempotency. No actual wallet created.
 
