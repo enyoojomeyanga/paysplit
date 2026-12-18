@@ -6,7 +6,7 @@ import pytest
 from paysplit.store import Store
 from paysplit.auth import Auth
 from paysplit.onboarding import Onboarding
-from paysplit.dojah import DojahSandbox,evaluate,KYCProviderError
+from paysplit.dojah import DojahSandbox,evaluate,KYCProviderError,MAX_BODY,MAX_RESULT_BODY
 from paysplit.domain import DomainError
 from paysplit.hepaid_ledger import WalletLedger
 from paysplit.provisioning import Provisioning
@@ -97,8 +97,62 @@ def test_sandbox_transport():
     assert req.get_header('Authorization')=='secret-test'
     assert json.loads(req.data)['type']=='nin_with_selfie'
     response.read.return_value=json.dumps(record()).encode()
-    c.result('DJ-test-reference')
+    assert c.result('DJ-test-reference')==record()
     assert c._opener.open.call_args.args[0].full_url.endswith('?reference_id=DJ-test-reference')
+
+@pytest.mark.parametrize('wrap',[lambda r:r,lambda r:{'entity':r},lambda r:{'entity':{'data':r}},
+                                lambda r:{'status':True,'reference_id':r['reference_id'],'entity':r}])
+def test_result_accepts_intact_reference_bound_record(wrap):
+    c=DojahSandbox('app','secret-test','widget'); c._opener=MagicMock()
+    response=c._opener.open.return_value.__enter__.return_value
+    r=record('NIN')
+    response.read.return_value=json.dumps(wrap(r)).encode()
+    assert c.result('DJ-test-reference')==r
+    assert evaluate(c.result('DJ-test-reference'),'DJ-test-reference','NIN')=='approved'
+
+@pytest.mark.parametrize('payload',[
+    {'entity':record('NIN',reference_id='DJ-other-reference')},
+    {'reference_id':'DJ-other-reference','entity':record('NIN')},
+    {'status':False,'entity':record('NIN')},
+    {'entity':{'status':True,'data':{'reference_id':'DJ-test-reference'}}},
+    {'entity':{'verification_status':'Completed','data':{'reference_id':'DJ-test-reference'}}},
+    {'entity':{'reference_id':'DJ-test-reference','verification_status':'Completed','data':record('NIN')}},
+])
+def test_result_rejects_conflicting_or_incomplete_envelopes(payload):
+    c=DojahSandbox('app','secret-test','widget'); c._opener=MagicMock()
+    c._opener.open.return_value.__enter__.return_value.read.return_value=json.dumps(payload).encode()
+    with pytest.raises(KYCProviderError): c.result('DJ-test-reference')
+
+def test_wrapped_response_does_not_override_failed_checks():
+    c=DojahSandbox('app','secret-test','widget'); c._opener=MagicMock()
+    r=record('NIN'); r['data']['selfie']['status']=False
+    c._opener.open.return_value.__enter__.return_value.read.return_value=json.dumps({'status':True,'entity':r}).encode()
+    assert evaluate(c.result('DJ-test-reference'),'DJ-test-reference','NIN')=='action_required'
+
+def test_result_size_budget_is_bounded():
+    c=DojahSandbox('app','secret-test','widget'); c._opener=MagicMock()
+    response=c._opener.open.return_value.__enter__.return_value
+    r=record('NIN',extra='x'*(MAX_BODY+1))
+    response.read.return_value=json.dumps({'entity':r}).encode()
+    assert c.result('DJ-test-reference')==r
+    response.read.assert_called_with(MAX_RESULT_BODY+1)
+    response.read.return_value=b'x'*(MAX_RESULT_BODY+1)
+    with pytest.raises(KYCProviderError,match='RESPONSE_TOO_LARGE'): c.result('DJ-test-reference')
+
+def test_wrapped_result_refresh_preserves_customer_eligibility_checks(env):
+    s,k,user,client,now=env
+    k.profile(user,'NG','08012345678'); k.start(user,'NIN')
+    transport=DojahSandbox('app','secret-test','widget'); transport._opener=MagicMock()
+    response=transport._opener.open.return_value.__enter__.return_value
+    k.provider=transport
+    now[0]+=15
+    wrong=record('NIN'); wrong['data']['government_data']['data']['nin']['first_name']='Different'
+    response.read.return_value=json.dumps({'entity':wrong}).encode()
+    assert k.refresh(user)['status']=='action_required'
+    assert not k.status(user)['eligible']
+    now[0]+=15
+    response.read.return_value=json.dumps({'entity':record('NIN')}).encode()
+    assert k.refresh(user)['eligible']
 
 def test_wallet_provisioning_requires_verified_unmasked_identifier(env):
     s,k,user,client,now=env

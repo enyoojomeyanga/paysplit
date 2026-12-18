@@ -1,5 +1,6 @@
 """Dojah sandbox-only EasyOnboard transport; no local biometric capture."""
 import json
+import logging
 import os
 import re
 import ssl
@@ -10,6 +11,8 @@ from .hepaid_http import NoRedirect, _unique, _bad_constant
 
 BASE='https://sandbox.dojah.io/api/v1/kyc/verification'
 MAX_BODY=1024*1024
+MAX_RESULT_BODY=4*1024*1024
+logger=logging.getLogger(__name__)
 
 class KYCProviderError(Exception):
     pass
@@ -32,19 +35,24 @@ class DojahSandbox:
     def from_env(cls):
         return cls(os.environ['DOJAH_SANDBOX_APP_ID'],os.environ['DOJAH_SANDBOX_SECRET_KEY'],os.environ['DOJAH_SANDBOX_WIDGET_ID'])
 
-    def _request(self,url,body=None):
+    def _request(self,url,body=None,*,max_body=MAX_BODY):
         req=Request(url,method='POST' if body is not None else 'GET',
                     headers={'Authorization':self._secret,'AppId':self._app,'Accept':'application/json',
                              'Content-Type':'application/json','User-Agent':'PaySplit/1.0'},
                     data=json.dumps(body,separators=(',',':')).encode() if body is not None else None)
         try:
             with self._opener.open(req,timeout=30) as response:
-                raw=response.read(MAX_BODY+1)
-                if len(raw)>MAX_BODY: raise KYCProviderError('RESPONSE_TOO_LARGE')
+                raw=response.read(max_body+1)
+                if len(raw)>max_body: raise KYCProviderError('RESPONSE_TOO_LARGE')
                 value=json.loads(raw.decode('utf-8'),object_pairs_hook=_unique,parse_constant=_bad_constant)
                 if not isinstance(value,dict): raise ValueError()
                 return value
-        except (HTTPError,URLError,OSError,ValueError,UnicodeError,RecursionError):
+        except HTTPError as exc:
+            # Only the HTTP status is safe to log, never the URL, headers or body.
+            logger.warning('dojah_http_failure status=%d',exc.code)
+            raise KYCProviderError('PROVIDER_UNAVAILABLE') from None
+        except (URLError,OSError,ValueError,UnicodeError,RecursionError):
+            logger.warning('dojah_transport_or_response_failure')
             raise KYCProviderError('PROVIDER_UNAVAILABLE') from None
 
     def initiate(self,user,method,first,last):
@@ -57,7 +65,39 @@ class DojahSandbox:
         return token(entity.get('reference_id'),10),token(entity.get('ucode'))
 
     def result(self,reference):
-        return self._request(BASE+'?'+urlencode({'reference_id':token(reference,10)}))
+        payload=self._request(BASE+'?'+urlencode({'reference_id':token(reference,10)}),max_body=MAX_RESULT_BODY)
+        try:
+            return verification_record(payload,reference)
+        except KYCProviderError:
+            logger.warning('dojah_verification_record_mismatch_or_invalid_shape')
+            raise
+
+def verification_record(payload,reference):
+    """Accept only an intact, unambiguous record bound to the requested reference.
+
+    The documented EasyOnboard response is flat, but the sandbox may return
+    an entity envelope. Never merge evidence from different response levels or
+    treat an envelope's success as verification approval.
+    """
+    if not isinstance(payload,dict):
+        raise KYCProviderError('INVALID_PROVIDER_RESPONSE')
+    entity=payload.get('entity')
+    containers=[(payload,())]
+    if isinstance(entity,dict):
+        containers.append((entity,(payload,)))
+        nested=entity.get('data')
+        if isinstance(nested,dict): containers.append((nested,(payload,entity)))
+    for obj,_ in containers:
+        if 'reference_id' in obj and obj['reference_id']!=reference:
+            raise KYCProviderError('REFERENCE_MISMATCH')
+    candidates=[(obj,parents) for obj,parents in containers
+                if obj.get('reference_id')==reference and 'verification_status' in obj]
+    if len(candidates)!=1:
+        raise KYCProviderError('INVALID_PROVIDER_RESPONSE')
+    record,parents=candidates[0]
+    if any(parent.get('status') is False for parent in parents):
+        raise KYCProviderError('INVALID_PROVIDER_RESPONSE')
+    return record
 
 def evaluate(record,reference,method):
     """Only explicit success for both independent checks unlocks eligibility."""
