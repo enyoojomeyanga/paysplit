@@ -3,7 +3,7 @@ Only call with reviewed sandbox clients and organization/product configuration.
 """
 import re
 from .domain import DomainError
-from .dojah import evaluate
+from .dojah import evaluate, government_identity
 from .hepaid_evidence import account_matches,AccountExpectation
 from .administration import audit
 
@@ -30,7 +30,7 @@ class Provisioning:
             self.kyc.invalidate(user)
             raise DomainError('REVERIFICATION_REQUIRED')
         method=profile['method']
-        person=result['data']['government_data']['data'][method.lower()]
+        person=government_identity(result,method)
         if any(not isinstance(person.get(k),str) or person[k].strip().casefold()!=identity[k].strip().casefold() for k in ('first_name','last_name')):
             self.kyc.invalidate(user)
             raise DomainError('IDENTITY_MISMATCH')

@@ -6,10 +6,11 @@ import pytest
 from paysplit.store import Store
 from paysplit.auth import Auth
 from paysplit.onboarding import Onboarding
-from paysplit.dojah import DojahSandbox,evaluate,KYCProviderError,MAX_BODY,MAX_RESULT_BODY
+from paysplit.dojah import DojahSandbox,evaluate,government_identity,KYCProviderError,MAX_BODY,MAX_RESULT_BODY
 from paysplit.domain import DomainError
 from paysplit.hepaid_ledger import WalletLedger
 from paysplit.provisioning import Provisioning
+from paysplit.kyc_diagnostics import inspect_verification
 
 class Mail:
     def send(self,*args): pass
@@ -46,6 +47,76 @@ def record(method='BVN',**updates):
         'id_type':method,'verification_type':method,'verification_mode':'LIVENESS',
         'data':{'government_data':{'status':True,'data':{method.lower():{'first_name':'John','last_name':'Musa',method.lower():'00000000000'}}},
                 'selfie':{'status':True}}} | updates
+
+def wrapped_identity(method='BVN',**updates):
+    r=record(method,**updates)
+    lookup=r['data']['government_data']['data']
+    lookup[method.lower()]={'entity':lookup[method.lower()]}
+    return r
+
+@pytest.mark.parametrize('method',['BVN','NIN'])
+def test_government_lookup_entity_is_read_without_merging(method):
+    r=wrapped_identity(method)
+    assert government_identity(r,method)==record(method)['data']['government_data']['data'][method.lower()]
+    assert evaluate(r,'DJ-test-reference',method)=='approved'
+    r['data']['government_data']['data'][method.lower()]['status']=True
+    assert evaluate(r,'DJ-test-reference',method)=='approved'
+
+@pytest.mark.parametrize('lookup',[
+    {'entity':None},
+    {'entity':{}},
+    {'entity':{'first_name':'John'}},
+    {'entity':{'first_name':'John','last_name':'  '}},
+    {'entity':{'first_name':'John','last_name':'Musa'},'status':False},
+    {'entity':{'first_name':'John','last_name':'Musa','status':False}},
+    {'entity':{'first_name':'John','last_name':'Musa'},'nin':'00000000000'},
+    {'entity':{'first_name':'John','last_name':'Musa'},'first_name':'Other'},
+    {'entity':{'entity':{'first_name':'John','last_name':'Musa'}}},
+    {'entity':{'first_name':'John','last_name':'Musa'},'error':'failed'},
+    {'first_name':'John','last_name':'Musa','status':False},
+])
+def test_government_lookup_rejects_failed_mixed_or_malformed_evidence(lookup):
+    r=record('NIN')
+    r['data']['government_data']['data']['nin']=lookup
+    assert government_identity(r,'NIN') is None
+    assert evaluate(r,'DJ-test-reference','NIN')=='action_required'
+
+@pytest.mark.parametrize('method',['BVN','NIN'])
+def test_nested_government_lookup_refresh_keeps_name_checks(env,method):
+    s,k,user,client,now=env
+    k.profile(user,'NG','08012345678'); k.start(user,method)
+    now[0]+=15
+    r=wrapped_identity(method)
+    person=r['data']['government_data']['data'][method.lower()]['entity']
+    person['first_name']='Different'
+    client.result.return_value=r
+    assert k.refresh(user)['status']=='action_required'
+    assert not k.status(user)['eligible']
+    person['first_name']='John'
+    now[0]+=15
+    assert k.refresh(user)['eligible']
+
+def test_kyc_diagnostic_read_only_and_private(env):
+    s,k,user,client,now=env
+    assert inspect_verification(s,client,'kyc@example.com')=={'status':'NO_VERIFICATION_FOUND'}
+    k.profile(user,'NG','08012345678'); k.start(user,'NIN')
+    r=wrapped_identity('NIN')
+    person=government_identity(r,'NIN')
+    del person['nin']
+    client.result.return_value=r
+    check=inspect_verification(s,client,'KYC@example.com')
+    assert check=={'saved_status':'in_progress','provider_evaluation':'approved',
+                   'identity_record_available':True,'name_match':True,
+                   'matches_documented_sample_name':True,'verified_identifier':'unavailable'}
+    assert k.status(user)['status']=='in_progress'
+    assert not k.status(user)['eligible']
+    person['nin']='00000000000'
+    check=inspect_verification(s,client,'kyc@example.com')
+    assert check['verified_identifier']=='full_11_digits'
+    assert '00000000000' not in json.dumps(check)
+    assert 'John' not in json.dumps(check)
+    person['nin']='0*****00000'
+    assert inspect_verification(s,client,'kyc@example.com')['verified_identifier']=='masked_or_invalid'
 
 @pytest.mark.parametrize('method',['BVN','NIN'])
 def test_verified_flow(env,method):
@@ -154,20 +225,25 @@ def test_wrapped_result_refresh_preserves_customer_eligibility_checks(env):
     response.read.return_value=json.dumps({'entity':record('NIN')}).encode()
     assert k.refresh(user)['eligible']
 
-def test_wallet_provisioning_requires_verified_unmasked_identifier(env):
+@pytest.mark.parametrize('make_record',[record,wrapped_identity])
+def test_wallet_provisioning_requires_verified_unmasked_identifier(env,make_record):
     s,k,user,client,now=env
     ledger=WalletLedger(s); ledger.migrate()
     remote=Mock()
     p=Provisioning(k,ledger,remote,product_id='product',organization_id='org')
     with pytest.raises(DomainError): p.provision(user)
     k.profile(user,'NG','08012345678'); k.start(user,'BVN')
-    now[0]+=15; client.result.return_value=record()
+    now[0]+=15; client.result.return_value=make_record()
     assert k.refresh(user)['eligible']
-    r=record(); r['data']['government_data']['data']['bvn']['bvn']='2*****12345'
+    r=make_record(); person=government_identity(r,'BVN'); del person['bvn']
     client.result.return_value=r
     with pytest.raises(DomainError,match='VERIFIED_IDENTIFIER_UNAVAILABLE'): p.provision(user)
     remote.create_wallet.assert_not_called()
-    client.result.return_value=record()
+    person['bvn']='2*****12345'
+    client.result.return_value=r
+    with pytest.raises(DomainError,match='VERIFIED_IDENTIFIER_UNAVAILABLE'): p.provision(user)
+    remote.create_wallet.assert_not_called()
+    client.result.return_value=make_record()
     wallet={'reference':'ps-wallet-'+user,'id':'provider-wallet','mode':'Test','currency':'NGN',
             'productId':'product','organizationId':'org','status':'Active','customer':{'externalId':user},
             'fundingAccount':{'accounts':[{'accountNumber':'0000000001','accountName':'Test User','bankName':'Sandbox Bank','bankCode':'035'}]}}
@@ -175,6 +251,7 @@ def test_wallet_provisioning_requires_verified_unmasked_identifier(env):
     assert p.provision(user)['accounts'][0]['accountNumber']=='0000000001'
     assert p.provision(user)['status']=='active'
     remote.create_wallet.assert_called_once()
+    assert remote.create_wallet.call_args.kwargs['number']=='00000000000'
     assert remote.create_wallet.call_args.kwargs['idempotency_key']=='ps-wallet-'+user
     with s.connect() as c:
         assert c.execute('SELECT count(*) FROM hp_wallet_binding').fetchone()[0]==1

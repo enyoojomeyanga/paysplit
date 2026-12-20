@@ -99,6 +99,33 @@ def verification_record(payload,reference):
         raise KYCProviderError('INVALID_PROVIDER_RESPONSE')
     return record
 
+def government_identity(record,method):
+    """Return the intact selected government identity, or None if ambiguous.
+
+    EasyOnboard can embed the government lookup's own entity envelope.
+    Never combine fields from the envelope and the identity within it.
+    """
+    if method not in ('BVN','NIN') or not isinstance(record,dict): return None
+    data=record.get('data')
+    if not isinstance(data,dict): return None
+    govt=data.get('government_data')
+    if not isinstance(govt,dict) or govt.get('status') is not True: return None
+    lookup=govt.get('data')
+    if not isinstance(lookup,dict): return None
+    person=lookup.get(method.lower())
+    if not isinstance(person,dict): return None
+    if 'entity' in person:
+        # Only the known lookup envelope is supported. Mixed or conflicting
+        # identity evidence and unsuccessful envelopes must fail closed.
+        if set(person)-{'entity','status','message'}: return None
+        if person.get('status',True) is not True: return None
+        person=person['entity']
+    if (not isinstance(person,dict) or 'entity' in person
+        or person.get('status',True) is not True
+        or any(not isinstance(person.get(k),str) or not person[k].strip()
+               for k in ('first_name','last_name'))): return None
+    return person
+
 def evaluate(record,reference,method):
     """Only explicit success for both independent checks unlocks eligibility."""
     if not isinstance(record,dict) or record.get('reference_id')!=reference:
@@ -111,13 +138,10 @@ def evaluate(record,reference,method):
     if status!='Completed': return 'pending_review'
     data=record.get('data')
     if not isinstance(data,dict): return 'action_required'
-    govt=data.get('government_data')
     selfie=data.get('selfie')
     if (record.get('status') is not True or record.get('id_type')!=method
         or record.get('verification_type')!=method or record.get('verification_mode')!='LIVENESS'
-        or not isinstance(govt,dict) or govt.get('status') is not True
-        or not isinstance(govt.get('data'),dict) or not isinstance(govt['data'].get(method.lower()),dict)
-        or not govt['data'][method.lower()]
+        or government_identity(record,method) is None
         or not isinstance(selfie,dict) or selfie.get('status') is not True):
         return 'action_required'
     return 'approved'

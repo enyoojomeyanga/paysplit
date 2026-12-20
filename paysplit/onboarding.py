@@ -3,7 +3,7 @@ import re
 from time import time
 from uuid import uuid4
 from .domain import DomainError
-from .dojah import evaluate, KYCProviderError, token
+from .dojah import evaluate, government_identity, KYCProviderError, token
 from .administration import audit
 
 DDL="""CREATE TABLE IF NOT EXISTS kyc_profiles(
@@ -98,7 +98,7 @@ class Onboarding:
             result=self.provider.result(row['reference'])
             status=evaluate(result,row['reference'],row['method'])
             if status=='approved':
-                person=result['data']['government_data']['data'][row['method'].lower()]
+                person=government_identity(result,row['method'])
                 if any(not isinstance(person.get(k),str) or person[k].strip().casefold()!=identity[k].strip().casefold() for k in ('first_name','last_name')):
                     status='action_required'
         except Exception:
