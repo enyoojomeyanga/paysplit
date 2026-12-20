@@ -23,6 +23,19 @@ it never combines partial evidence or treats outer request success as identity
 approval. The existing identity, liveness and customer-name requirements remain
 unchanged. Result reads have a 4 MiB cap for embedded evidence, and the server
 logs fixed diagnostics or an HTTP status without provider payloads or secrets.
+The observed NIN lookup also contains an inner `entity` object at
+`data.government_data.data.nin.entity`. Both refresh and provisioning use the
+same strict identity extractor for flat and entity-wrapped BVN/NIN records.
+Missing names, failed envelopes and mixed evidence are rejected; outer fields
+are never merged into the identity. A full identifier is still required for
+provisioning, and the lookup response may omit or mask it. See the official
+[NIN lookup](https://docs.dojah.io/api-reference/individual-verification/nigeria/lookup-nin)
+and [BVN lookup](https://docs.dojah.io/api-reference/individual-verification/nigeria/lookup-bvn)
+examples for the entity shape and field availability.
+For local troubleshooting, `python -m paysplit.sandbox kyc-check --env-file .env`
+prompts for a customer email and reports only status, name-match flags and
+identifier availability. This reads the stored reference and provider result
+without updating eligibility, creating a new session or exposing raw identity data.
 The observed sandbox HTTP 200 with a nested entity establishes connectivity,
 not the contents of the record or successful account provisioning. Reuse the
 existing session with Refresh verification after upgrading; do not resubmit

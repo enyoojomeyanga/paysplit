@@ -28,7 +28,7 @@ def check_configuration():
 
 def main():
     p=argparse.ArgumentParser(description='PaySplit sandbox setup and bounded task execution')
-    p.add_argument('action',choices=('check','migrate','serve','admin','tasks'))
+    p.add_argument('action',choices=('check','migrate','serve','admin','tasks','kyc-check'))
     p.add_argument('--env-file',default=None)
     p.add_argument('--limit',type=int,default=20)
     p.add_argument('--send-notices',action='store_true',help='Explicitly allow SMTP delivery during task pass')
@@ -68,6 +68,13 @@ def main():
         if a.action=='admin':
             from .auth_cli import main as admin
             admin()
+            return
+        if a.action=='kyc-check':
+            import json
+            from .dojah import DojahSandbox
+            from .kyc_diagnostics import inspect_verification
+            email=input('PaySplit customer email: ').strip()
+            print(json.dumps(inspect_verification(store,DojahSandbox.from_env(),email),indent=2))
             return
         from .api import app_from_env
         app_from_env() # check dedicated DB and initialize required schema
