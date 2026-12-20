@@ -1,13 +1,13 @@
 // Same-origin API client. Session token is memory-only, never persisted.
 const view=document.querySelector('#view'), nav=document.querySelector('#nav'), notice=document.querySelector('#notice'), heading=document.querySelector('h1'), intro=document.querySelector('main > p'), logout=document.querySelector('#logout');
-let token='', identity=null, page='Sign in', generation=0;
+let token='', identity=null, page='Sign in', generation=0, authEmail='';
 const el=(tag,text,attrs={})=>{const n=document.createElement(tag);if(text!==null)n.textContent=String(text);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,String(v));return n};
 const money=v=>Number.isSafeInteger(v)?new Intl.NumberFormat('en-NG',{style:'currency',currency:'NGN'}).format(v/100):'Unavailable';
 const human=v=>String(v??'Unavailable').replaceAll('_',' ');
 function say(text='',error=false){notice.textContent=text;notice.classList.toggle('error',error)}
-async function api(path,method='GET',body){const requestToken=token;const headers={Accept:'application/json'};if(requestToken)headers.Authorization='Bearer '+requestToken;if(body!==undefined)headers['Content-Type']='application/json';let r;
+async function api(path,method='GET',body,requestToken=token){const headers={Accept:'application/json'};if(requestToken)headers.Authorization='Bearer '+requestToken;if(body!==undefined)headers['Content-Type']='application/json';let r;
 try{r=await fetch('/v1'+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',credentials:'same-origin',redirect:'error'})}catch{throw Error('Network unavailable. Please try again.')}
-if(!r.ok){let d;try{d=await r.json()}catch{}if(r.status===401&&requestToken&&requestToken===token){token='';identity=null;show('Sign in')}throw Error(r.status===404?'This feature or record is unavailable.':human(d?.error?.code||'Request failed')+'.')}return r.json()}
+if(!r.ok){let d;try{d=await r.json()}catch{}if(r.status===401&&requestToken&&requestToken===token){token='';identity=null;show('Sign in')}const error=Error(r.status===404?'This feature or record is unavailable.':human(d?.error?.code||'Request failed')+'.');error.code=d?.error?.code;throw error}return r.json()}
 function button(text,fn,secondary=false){const b=el('button',text,{type:'button'});if(secondary)b.className='secondary';b.addEventListener('click',async()=>{b.disabled=true;say();try{await fn()}catch(e){say(e.message,true)}finally{b.disabled=false}});return b}
 function card(title,...children){const n=el('section',null,{class:'card'});n.append(el('h2',title),...children);return n}
 function table(headers,rows){if(!rows.length)return el('p','No records yet.',{class:'muted'});const wrap=el('div',null,{class:'table-wrap',tabindex:'0',role:'region','aria-label':headers.join(', ')}),t=el('table',null),head=el('thead',null),tr=el('tr',null);headers.forEach(h=>tr.append(el('th',h,{scope:'col'})));head.append(tr);t.append(head);const body=el('tbody',null);rows.forEach(row=>{const r=el('tr',null);row.forEach(v=>{const cell=el('td',null);cell.append(v instanceof Node?v:document.createTextNode(String(v??'—')));r.append(cell)});body.append(r)});t.append(body);wrap.append(t);return wrap}
@@ -30,7 +30,133 @@ function navigation(){
 }
 const authMark=el('div',null,{class:'auth-mark','aria-hidden':'true'});
 heading.before(authMark);
-function show(next){page=next;const version=++generation;view.replaceChildren(el('p','Loading…',{role:'status'}));say();document.body.dataset.mode=identity?'member':'guest';document.body.dataset.page=next;authMark.hidden=!!identity;heading.textContent=next;intro.textContent=identity?'Dashboard / '+(navTitles[next]||next):next==='Sign in'?'Welcome back! Enter your details to access your account.':'Securely access your PaySplit account.';navigation();document.querySelector('main').focus();render(next).then(node=>{if(version===generation&&node)view.replaceChildren(node)}).catch(e=>{if(version===generation){view.replaceChildren();say(e.message,true)}})}
+// Public screens have independent history entries. Neither codes, email addresses
+// nor passwords appear in URLs or persistent browser storage.
+const authRoutes={'Sign in':'sign-in','Register':'create-account','Verify email':'verify-email','Resend verification':'resend-verification','Forgot password':'forgot-password','Reset password':'reset-password'};
+const authCopy={
+ 'Sign in':['Sign in','Welcome back. Enter your details to access PaySplit.'],
+ 'Register':['Create your account','Enter your details to get started with PaySplit.'],
+ 'Verify email':['Verify your email','Enter the one-time verification code from your email to activate your account.'],
+ 'Resend verification':['Resend verification code','Enter your email address to request a new verification code.'],
+ 'Forgot password':['Forgot password?','Enter your email address and we’ll send reset instructions if the account is eligible.'],
+ 'Reset password':['Reset your password','Enter the code from your email and choose a new password.'],
+ 'Email verified':['Email verified','Your email is verified. Sign in to continue to your account.'],
+ 'Password reset':['Password reset','Your password has been updated. Sign in using your new password.']
+};
+function authFromURL(){return Object.keys(authRoutes).find(p=>'#'+authRoutes[p]===location.hash)||'Sign in'}
+function show(next,{historyMode='push',message='',error=false}={}){
+ page=next;const version=++generation,guest=!identity;
+ if(guest&&historyMode!=='none'){
+  const destination='#'+(authRoutes[next]||authRoutes['Sign in']);
+  if(location.hash!==destination)history[historyMode==='replace'?'replaceState':'pushState'](null,'',destination);
+ }else if(!guest&&location.hash)history.replaceState(null,'',location.pathname+location.search);
+ view.replaceChildren(el('p','Loading…',{role:'status'}));say(message,error);
+ document.body.dataset.mode=guest?'guest':'member';document.body.dataset.page=next;authMark.hidden=!guest;
+ heading.textContent=guest?(authCopy[next]?.[0]||next):next;
+ intro.textContent=guest?(authCopy[next]?.[1]||''):('Dashboard / '+(navTitles[next]||next));
+ document.title=guest?'PaySplit | '+(authCopy[next]?.[0]||next):'PaySplit | '+next;
+ navigation();document.querySelector('main').focus();
+ render(next).then(node=>{if(version===generation&&node)view.replaceChildren(node)}).catch(e=>{if(version===generation){view.replaceChildren();say(e.message,true)}});
+}
+function syncAuthRoute(){if(!identity){const next=authFromURL();if(next!==page){show(next,{historyMode:'none'});}}}
+window.addEventListener('popstate',syncAuthRoute);
+window.addEventListener('hashchange',syncAuthRoute);
+function authLink(label,destination){
+ const a=el('a',label,{href:'#'+authRoutes[destination],class:'auth-link'});
+ a.addEventListener('click',e=>{if(e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;e.preventDefault();show(destination)});
+ return a;
+}
+function authPrompt(text,label,destination){
+ const p=el('p',null,{class:'auth-prompt'});p.append(document.createTextNode(text+' '),authLink(label,destination));return p;
+}
+function authError(e){
+ const messages={INVALID_CREDENTIALS:'The email address or password is incorrect.',PASSWORD_LENGTH:'Choose a password with at least 15 characters.',PASSWORD_MISMATCH:'The passwords do not match.',INVALID_OR_EXPIRED_TOKEN:'This code is invalid or expired. Request a new code and try again.',RATE_LIMITED:'Too many attempts. Please wait before trying again.',SANDBOX_INVITE_REQUIRED:'This test environment requires an invitation.',EMAIL_VERIFICATION_REQUIRED:'Verify your email before signing in.'};
+ return messages[e.code]||e.message;
+}
+function authForm(fields,label,action){
+ const f=form(fields,label,async d=>{
+  const version=generation;
+  try{await action(d,version)}catch(e){if(version===generation)say(authError(e),true)}
+ });
+ f.classList.add('auth-form');
+ for(const input of f.querySelectorAll('input')){
+  if(input.name==='email'){input.placeholder='you@example.com';input.maxLength=254}
+  if(['first_name','last_name'].includes(input.name)){input.maxLength=80;input.autocomplete=input.name==='first_name'?'given-name':'family-name'}
+  if(input.name==='token'){input.placeholder='Paste the code from your email';input.minLength=32;input.autocomplete='one-time-code';input.spellcheck=false;input.autocapitalize='none'}
+  if(input.type==='password'){
+   const isNew=page==='Register'||page==='Reset password';
+   if(isNew)input.minLength=15;
+   input.autocomplete=isNew?'new-password':'current-password';
+   const wrap=el('div',null,{class:'auth-password'});
+   input.before(wrap);wrap.append(input);
+   const toggle=el('button','Show',{type:'button',class:'auth-password-toggle','aria-label':'Show '+(input.name==='confirm_password'?'confirmation password':'password'),'aria-pressed':'false'});
+   toggle.addEventListener('click',()=>{const reveal=input.type==='password';input.type=reveal?'text':'password';toggle.textContent=reveal?'Hide':'Show';toggle.setAttribute('aria-pressed',String(reveal));toggle.setAttribute('aria-label',(reveal?'Hide':'Show')+' '+(input.name==='confirm_password'?'confirmation password':'password'))});
+   wrap.append(toggle);
+  }
+ }
+ return f;
+}
+function renderAuth(p){
+ const n=el('section',null,{class:'auth-card','aria-label':authCopy[p]?.[0]||p});
+ const email=['email','Email address','email',null,false,authEmail],pass=['password','Password','password'],confirm=['confirm_password','Confirm password','password'],code=['token',p==='Reset password'?'Password reset code':'Email verification code'];
+ const add=(fields,label,fn)=>{const f=authForm(fields,label,fn);n.append(f);return f};
+ if(p==='Sign in'){
+  const f=add([email,pass],'Sign in',async(d,version)=>{
+   authEmail=d.email;
+   let r;
+   try{r=await api('/auth/login','POST',d)}catch(e){
+    if(version===generation&&e.code==='EMAIL_VERIFICATION_REQUIRED'){show('Verify email',{message:'Verify your email to finish signing in. If you need another code, request one below.'});return}
+    throw e;
+   }
+   if(version!==generation){await api('/auth/logout','POST',undefined,r.access_token).catch(()=>{});return}
+   const me=await api('/auth/me','GET',undefined,r.access_token);
+   if(version!==generation){await api('/auth/logout','POST',undefined,r.access_token).catch(()=>{});return}
+   token=r.access_token;identity=me;authEmail='';show(identity.role==='admin'?'Admin overview':'Overview');
+  });
+  const recovery=el('div',null,{class:'auth-recovery'});recovery.append(authLink('Forgot password?','Forgot password'));f.querySelector('button[type=submit]').before(recovery);
+  n.append(authPrompt('Don’t have an account?','Create an account','Register'));
+ }else if(p==='Register'){
+  const f=add([['first_name','First name'],['last_name','Last name'],email,pass,confirm],'Create account',async(d,version)=>{
+   if(d.password!==d.confirm_password)throw Error('The passwords do not match.');
+   await api('/auth/register','POST',d);
+   if(version!==generation)return;
+   authEmail=d.email;show('Verify email',{message:'If your registration is eligible, check your inbox or spam folder for the verification code.'});
+  });
+  f.querySelector('input[name=password]').closest('.auth-password').after(el('small','At least 15 characters.',{class:'auth-hint'}));
+  n.append(authPrompt('Already have an account?','Sign in','Sign in'));
+ }else if(p==='Verify email'){
+  add([code],'Verify email',async(d,version)=>{
+   await api('/auth/verify-email','POST',{token:d.token.trim()});
+   if(version===generation)show('Email verified',{historyMode:'replace'});
+  });
+  n.append(authPrompt('Didn’t receive the code?','Resend verification code','Resend verification'),authPrompt('','Back to sign in','Sign in'));
+ }else if(p==='Resend verification'){
+  add([email],'Send verification code',async(d,version)=>{
+   await api('/auth/resend-verification','POST',d);
+   if(version!==generation)return;
+   authEmail=d.email;show('Verify email',{historyMode:'replace',message:'If your account is eligible, a new verification code has been requested.'});
+  });
+  n.append(authPrompt('','Back to email verification','Verify email'),authPrompt('','Back to sign in','Sign in'));
+ }else if(p==='Forgot password'){
+  add([email],'Send reset code',async(d,version)=>{
+   await api('/auth/forgot-password','POST',d);
+   if(version!==generation)return;
+   authEmail=d.email;show('Reset password',{message:'If the account is eligible, check your inbox or spam folder for a reset code.'});
+  });
+  n.append(authPrompt('Already have a reset code?','Reset password','Reset password'),authPrompt('','Back to sign in','Sign in'));
+ }else if(p==='Reset password'){
+  const f=add([code,['password','New password','password'],confirm],'Reset password',async(d,version)=>{
+   if(d.password!==d.confirm_password)throw Error('The passwords do not match.');
+   await api('/auth/reset-password','POST',{...d,token:d.token.trim()});
+   if(version===generation)show('Password reset',{historyMode:'replace'});
+  });
+  f.querySelector('input[name=password]').closest('.auth-password').after(el('small','At least 15 characters.',{class:'auth-hint'}));
+  n.append(authPrompt('Need another code?','Request a new code','Forgot password'),authPrompt('','Back to sign in','Sign in'));
+ }else{
+  const complete=button('Continue to sign in',()=>show('Sign in',{historyMode:'replace'}));complete.className='auth-complete';n.append(complete);
+ }
+ return n;
+}
 function svgNode(tag,attrs={},text=null){const n=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,String(v));if(text!==null)n.textContent=text;return n}
 function panel(title,action,...children){const n=el('section',null,{class:'card'}),h=el('div',null,{class:'panel-heading'});h.append(el('h2',title));if(action)h.append(action);n.append(h,...children);return n}
 function moneySafe(v){return Number.isSafeInteger(v)&&v>=0?v:0}
@@ -64,9 +190,7 @@ function cashGraph(rows){
  return svg
 }
 async function render(p){
-if(!identity){const switcher=actions(...['Sign in','Register','Verify email','Resend verification','Forgot password','Reset password'].filter(x=>x!==p).map(x=>button(x,()=>show(x),true)));const email=['email','Email address','email'],pass=['password','Password','password'],confirm=['confirm_password','Confirm password','password'],code=['token','Email verification or reset code'];let fields,route;
-switch(p){case 'Register':fields=[['first_name','First name'],['last_name','Last name'],email,pass,confirm];route='/register';break;case 'Verify email':fields=[code];route='/verify-email';break;case 'Resend verification':fields=[email];route='/resend-verification';break;case 'Forgot password':fields=[email];route='/forgot-password';break;case 'Reset password':fields=[code,pass,confirm];route='/reset-password';break;default:fields=[email,pass];route='/login'}
-const authCard=card(p,form(fields,p,async d=>{const r=await api('/auth'+route,'POST',d);if(route==='/login'){token=r.access_token;identity=await api('/auth/me');show(identity.role==='admin'?'Admin overview':'Overview')}else{show(route==='/register'||route==='/resend-verification'?'Verify email':route==='/forgot-password'?'Reset password':'Sign in');say('Request accepted. Check your email where applicable.')}}),switcher);authCard.classList.add('auth-card');return authCard}
+if(!identity)return renderAuth(p);
 if(p==='Overview'){
  const [d,prefs,rows,wallets,notifications]=await Promise.all([api('/wallet-ledger/summary'),api('/wallet-ledger/preferences'),api('/wallet-ledger/transactions?limit=100'),api('/wallet-ledger/destinations?kind=wallet'),api('/notifications')]);
  const n=el('div',null,{class:'dashboard'});
@@ -285,5 +409,5 @@ if(p==='Test pay-ins'){
  await customers();await load();return n;
 }
 const route={Events:'events',Reservations:'reservations',Outbound:'outbound','Mail queue':'mail-queue'}[p];if(route){const r=await api('/admin/wallet-ledger/'+route);const cols=r.length?Object.keys(r[0]):['state'];return card(p,table(cols.map(human),r.map(x=>cols.map(k=>x[k]===null?'—':human(x[k])))))}return card('Unavailable',el('p','This view is not implemented.'))}
-logout.addEventListener('click',async()=>{try{await api('/auth/logout','POST')}catch{}finally{token='';identity=null;show('Sign in')}});
-show('Sign in');
+logout.addEventListener('click',async()=>{try{await api('/auth/logout','POST')}catch{}finally{token='';identity=null;authEmail='';show('Sign in',{historyMode:'replace'})}});
+show(authFromURL(),{historyMode:'replace'});

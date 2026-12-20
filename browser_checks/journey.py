@@ -22,16 +22,19 @@ def test_registration_and_eligibility(page,workspace):
     errors=[]
     page.on('pageerror',lambda e:errors.append(str(e)))
     page.goto(base)
-    page.get_by_role('button',name='Register',exact=True).click()
+    page.get_by_role('link',name='Create an account',exact=True).click()
+    expect(page.get_by_role('heading',name='Create your account',level=1)).to_be_visible()
     page.get_by_label('First name').fill('Browser')
     page.get_by_label('Last name').fill('User')
     page.get_by_label('Email address').fill(email)
     page.get_by_label('Password',exact=True).fill(password)
     page.get_by_label('Confirm password').fill(password)
-    page.get_by_role('button',name='Register',exact=True).click()
-    expect(page.get_by_role('heading',name='Verify email',level=1)).to_be_visible()
-    page.get_by_label('Email verification or reset code').fill(mail.codes[(email,'verify')])
+    page.get_by_role('button',name='Create account',exact=True).click()
+    expect(page.get_by_role('heading',name='Verify your email',level=1)).to_be_visible()
+    page.get_by_label('Email verification code').fill(mail.codes[(email,'verify')])
     page.get_by_role('button',name='Verify email',exact=True).click()
+    expect(page.get_by_role('heading',name='Email verified',level=1)).to_be_visible()
+    page.get_by_role('button',name='Continue to sign in').click()
     expect(page.get_by_role('heading',name='Sign in',level=1)).to_be_visible()
     login(page,base,email,password)
     expect(page.get_by_text('Verification required before financial actions.')).to_be_visible()
@@ -71,6 +74,81 @@ def test_registration_and_eligibility(page,workspace):
     page.reload()
     expect(page.get_by_role('heading',name='Sign in',level=1)).to_be_visible()
     assert not errors
+
+def test_auth_navigation_and_password_recovery(page,workspace):
+    base,store,auth,mail=workspace
+    email='recovery@example.com'; old='disposable old password'; new='disposable new password'
+    auth.register(email,'Recovery','Tester',old,old,'fixture')
+    auth.verify(mail.codes[(email,'verify')],'fixture')
+    page.goto(base)
+    expect(page.get_by_role('heading',name='Sign in',level=1)).to_be_visible()
+    expect(page.locator('#view form')).to_have_count(1)
+    assert page.get_by_label('Email verification code').count()==0
+    assert page.get_by_label('Password reset code').count()==0
+    assert page.get_by_role('link',name='Resend verification code').count()==0
+    assert page.get_by_role('link',name='Reset password',exact=True).count()==0
+    page.get_by_label('Password',exact=True).fill(old)
+    page.get_by_role('button',name='Show password',exact=True).click()
+    expect(page.get_by_label('Password',exact=True)).to_have_attribute('type','text')
+    page.get_by_role('button',name='Hide password',exact=True).click()
+    expect(page.get_by_label('Password',exact=True)).to_have_attribute('type','password')
+    page.get_by_role('link',name='Create an account').click()
+    expect(page).to_have_url(base+'/#create-account')
+    page.go_back()
+    expect(page.get_by_role('heading',name='Sign in',level=1)).to_be_visible()
+    page.go_forward()
+    expect(page.get_by_role('heading',name='Create your account',level=1)).to_be_visible()
+    page.reload()
+    expect(page.get_by_role('heading',name='Create your account',level=1)).to_be_visible()
+    page.get_by_role('link',name='Sign in',exact=True).click()
+    page.get_by_role('link',name='Forgot password?').click()
+    expect(page.get_by_role('heading',name='Forgot password?',level=1)).to_be_visible()
+    expect(page.locator('#view form input')).to_have_count(1)
+    page.get_by_label('Email address').fill(email)
+    page.get_by_role('button',name='Send reset code').click()
+    expect(page.get_by_role('heading',name='Reset your password',level=1)).to_be_visible()
+    expect(page.locator('#notice')).to_contain_text('If the account is eligible')
+    for width in (320,390,768,1440):
+        page.set_viewport_size({'width':width,'height':844})
+        assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1')
+        expect(page.get_by_role('button',name='Reset password',exact=True)).to_be_visible()
+    page.get_by_label('Password reset code').fill(mail.codes[(email,'reset')])
+    page.get_by_label('New password',exact=True).fill(new)
+    page.get_by_label('Confirm password').fill('different password')
+    page.get_by_role('button',name='Reset password',exact=True).click()
+    expect(page.locator('#notice')).to_contain_text('The passwords do not match')
+    page.get_by_label('Confirm password').fill(new)
+    page.get_by_role('button',name='Reset password',exact=True).click()
+    expect(page.get_by_role('heading',name='Password reset',level=1)).to_be_visible()
+    page.get_by_role('button',name='Continue to sign in').click()
+    page.get_by_label('Email address').fill(email)
+    page.get_by_label('Password',exact=True).fill(old)
+    page.get_by_role('button',name='Sign in',exact=True).click()
+    expect(page.locator('#notice')).to_contain_text('The email address or password is incorrect')
+    page.get_by_label('Password',exact=True).fill(new)
+    page.get_by_role('button',name='Sign in',exact=True).click()
+    expect(page.get_by_text('Verification required before financial actions.')).to_be_visible()
+    assert page.evaluate('localStorage.length===0 && sessionStorage.length===0')
+
+def test_unverified_sign_in_recovers_via_contextual_resend(page,workspace):
+    base,store,auth,mail=workspace
+    email='unverified@example.com'; password='disposable verify password'
+    auth.register(email,'Unverified','User',password,password,'fixture')
+    old=mail.codes[(email,'verify')]
+    login(page,base,email,password)
+    expect(page.get_by_role('heading',name='Verify your email',level=1)).to_be_visible()
+    page.get_by_role('link',name='Resend verification code').click()
+    expect(page.get_by_role('heading',name='Resend verification code',level=1)).to_be_visible()
+    expect(page.get_by_label('Email address')).to_have_value(email)
+    page.get_by_role('button',name='Send verification code').click()
+    expect(page.get_by_role('heading',name='Verify your email',level=1)).to_be_visible()
+    assert old!=mail.codes[(email,'verify')]
+    page.get_by_label('Email verification code').fill(old)
+    page.get_by_role('button',name='Verify email',exact=True).click()
+    expect(page.locator('#notice')).to_contain_text('This code is invalid or expired')
+    page.get_by_label('Email verification code').fill(mail.codes[(email,'verify')])
+    page.get_by_role('button',name='Verify email',exact=True).click()
+    expect(page.get_by_role('heading',name='Email verified',level=1)).to_be_visible()
 
 def test_admin_role_and_settings(page,workspace):
     base,store,auth,mail=workspace
