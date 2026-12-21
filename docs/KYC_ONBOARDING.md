@@ -57,3 +57,7 @@ HEPAID_PRODUCT_ID
 HEPAID_ORGANIZATION_ID
 
 Existing authentication and financial gating remain. Actual KYC sandbox credentials, published flow, hosted session, verified provider output, secure identifier handoff, dedicated account test funding, frontend camera instructions, international flows, consent/privacy policy, global rate limits and full production controls are outstanding. KYC status is not proof of regulatory compliance or real identity. Tests use mocked provider responses and actual SQLite/PostgreSQL state, no real biometric capture.
+
+## Optional direct sandbox alternative
+
+See [Direct Dojah API sandbox verification](DIRECT_KYC_SANDBOX.md) for the opt-in, provider-authorized synthetic test-image flow and its explicit readiness probe. No hosted result is overridden, and wallet binding and eligibility are committed only after both direct provider checks and independently verified test-wallet creation.
