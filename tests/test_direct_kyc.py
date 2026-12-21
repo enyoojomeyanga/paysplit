@@ -138,6 +138,7 @@ def setup(env):
     k.direct = DirectSandbox(client, {'NIN': IMAGE, 'BVN': IMAGE})
     ledger = WalletLedger(s); ledger.migrate()
     remote = Mock()
+    remote.product.return_value = {'mode':'Test','productId':'product','organizationId':'org'}
     wallet = {'reference': 'ps-wallet-' + user, 'id': 'provider-wallet',
               'mode': 'Test', 'currency': 'NGN', 'productId': 'product',
               'organizationId': 'org', 'status': 'Active', 'customer': {'externalId': user},
@@ -274,3 +275,12 @@ def test_direct_probe_opt_in_is_private(monkeypatch):
     r = preflight.report(dojah_direct='NIN')
     assert r['dojah_direct']['status'] == 'PROBE_FAILED'
     assert 'private provider content' not in json.dumps(r)
+
+
+def test_product_scope_mismatch_never_creates_wallet(env):
+    s, k, user, client, remote, p, now = setup(env)
+    remote.product.return_value['organizationId'] = 'wrong-org'
+    with pytest.raises(HePaidError):
+        p.verify_direct(user, 'NIN', TEST_IDS['NIN'])
+    remote.create_wallet.assert_not_called()
+    assert not k.status(user)['eligible']
