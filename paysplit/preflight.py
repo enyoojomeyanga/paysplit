@@ -2,7 +2,8 @@
 
 No secret values, provider payloads, exception messages or user identifiers are
 printed. Default mode makes no network requests. Explicit probes are read-only
-or SMTP authentication only; no mail, identity check, wallet or transfer created.
+or SMTP authentication only; the opt-in direct KYC probe sends only
+provider-authorized test data. No mail, wallet or transfer created.
 """
 import argparse
 import json
@@ -13,7 +14,9 @@ from pathlib import Path
 
 from .auth import allowed_emails_from_env
 from .hepaid_sync import sync_mode,polling_settings
-from .dojah import DojahSandbox
+from .dojah import DojahSandbox, KYCProviderError
+from .direct_kyc import DirectSandbox, TEST_IDS
+from .domain import DomainError
 from .hepaid_http import HePaidHTTP, HePaidError
 from .hepaid_webhooks import HePaidSignature
 from .mailer import SMTPMailer
@@ -82,7 +85,7 @@ def hepaid_probe(client):
         return 'TEST_PRODUCT_SCOPE_VERIFIED'
     return 'READ_ACCEPTED_SCOPE_NOT_VERIFIED'
 
-def report(*,database=False,smtp=False,hepaid=False):
+def report(*,database=False,smtp=False,hepaid=False,dojah_direct=None):
     mode=(os.environ.get('PAYSPLIT_AUTH_MODE')=='smtp'
         and os.environ.get('PAYSPLIT_WALLET_SANDBOX')=='1'
         and not os.environ.get('PAYSPLIT_LOCAL_ONLY')
@@ -129,6 +132,30 @@ def report(*,database=False,smtp=False,hepaid=False):
             result[name]={'status':'AUTH_REJECTED'}
         except Exception:
             result[name]={'status':'PROBE_FAILED'}
+    enabled=os.environ.get('DOJAH_SANDBOX_DIRECT_ENABLED','0')
+    if dojah_direct or enabled!='0':
+        if not mode:
+            result['dojah_direct']={'status':'BLOCKED_MODE'}
+        else:
+            try:
+                direct=DirectSandbox.from_env(DojahSandbox.from_env(),probe=bool(dojah_direct))
+                if dojah_direct:
+                    if direct.verify(dojah_direct,TEST_IDS[dojah_direct],'John','Musa') is not True:
+                        raise DomainError('DIRECT_KYC_NOT_APPROVED')
+                    result['dojah_direct']={'status':'SANDBOX_BIOMETRIC_CHECKS_PASSED','method':dojah_direct}
+                else:
+                    result['dojah_direct']={'status':'FORMAT_OK_NOT_CONNECTED','methods':list(direct.methods)}
+            except DomainError as exc:
+                # Fixed codes from the strict direct adapter only.
+                code=str(exc)
+                allowed={'DIRECT_KYC_NOT_CONFIGURED','SANDBOX_TEST_IDENTIFIER_REQUIRED',
+                         'DIRECT_KYC_FACE_MATCH_FAILED','DIRECT_KYC_NAME_MISMATCH',
+                         'DIRECT_KYC_IDENTIFIER_MISMATCH','DIRECT_KYC_LIVENESS_FAILED','DIRECT_KYC_NOT_APPROVED'}
+                result['dojah_direct']={'status':'PROBE_FAILED','reason':code if code in allowed else 'CHECK_FAILED'}
+            except KYCProviderError:
+                result['dojah_direct']={'status':'PROBE_FAILED','reason':'VERIFICATION_PROVIDER_UNAVAILABLE'}
+            except Exception:
+                result['dojah_direct']={'status':'INVALID_CONFIGURATION'}
     try:
         invited=allowed_emails_from_env()
         result['invitations']={'status':'CONFIGURED' if invited else 'LOCAL_UNRESTRICTED'}
@@ -142,6 +169,7 @@ def main():
     parser.add_argument('--database',action='store_true',help='Read-only database connectivity and schema check')
     parser.add_argument('--smtp-auth',action='store_true',help='Authenticate to SMTP over TLS; send nothing')
     parser.add_argument('--hepaid-read',action='store_true',help='GET /product only; use after confirming free test access')
+    parser.add_argument('--dojah-direct',choices=tuple(TEST_IDS),help='Explicit provider sandbox biometric probe; authorized test image required; no wallet or account changed')
     args=parser.parse_args()
     if not Path(args.env_file).is_file():
         parser.error('Environment file unavailable')
@@ -151,7 +179,7 @@ def main():
         import logging
         logging.getLogger('dotenv.main').disabled=True
         load_dotenv(args.env_file,override=False,interpolate=False)
-        result=report(database=args.database,smtp=args.smtp_auth,hepaid=args.hepaid_read)
+        result=report(database=args.database,smtp=args.smtp_auth,hepaid=args.hepaid_read,dojah_direct=args.dojah_direct)
     except Exception:
         raise SystemExit('Preflight could not run. Check local dependencies and environment file privately.') from None
     print(json.dumps(result,indent=2))
