@@ -6,6 +6,7 @@ from uuid import uuid4
 from .domain import DomainError
 from .dojah import evaluate, government_identity
 from .hepaid_evidence import account_matches,AccountExpectation
+from .hepaid_http import HePaidError
 from .administration import audit
 from .direct_kyc import PREFIX, TEST_IDS
 
@@ -90,6 +91,10 @@ class Provisioning:
         try:
             if self.kyc.direct.verify(method,number,identity['first_name'],identity['last_name']) is not True:
                 raise DomainError('DIRECT_KYC_NOT_APPROVED')
+            scope=self.hepaid.product()
+            if (not isinstance(scope,dict) or (scope.get('mode'),scope.get('productId'),scope.get('organizationId'))!=
+                ('Test',self.product_id,self.organization_id)):
+                raise HePaidError('configured_scope_mismatch')
             # Fence the result immediately before making any payment-provider
             # mutation. The final local transaction checks again.
             with self.store.tx() as c:
