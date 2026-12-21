@@ -5,6 +5,7 @@ from uuid import uuid4
 from .domain import DomainError
 from .dojah import evaluate, government_identity, KYCProviderError, token
 from .administration import audit
+from .direct_kyc import PREFIX
 
 DDL="""CREATE TABLE IF NOT EXISTS kyc_profiles(
  user_id TEXT PRIMARY KEY REFERENCES users(id),
@@ -14,8 +15,9 @@ DDL="""CREATE TABLE IF NOT EXISTS kyc_profiles(
  operation TEXT, last_attempt BIGINT NOT NULL DEFAULT 0)"""
 
 class Onboarding:
-    def __init__(self,store,provider,*,clock=time):
+    def __init__(self,store,provider,*,clock=time,direct=None):
         self.store,self.provider,self.clock=store,provider,clock
+        self.direct=direct
 
     def migrate(self):
         with self.store.tx() as c: c.execute(DDL)
@@ -47,9 +49,12 @@ class Onboarding:
             self._identity(c,user)
             row=c.execute('SELECT * FROM kyc_profiles WHERE user_id=?',(user,)).fetchone()
             eligible=bool(self.store._one(c,'SELECT eligible FROM users WHERE id=?',(user,))['eligible'])
-            if not row: return {'status':'not_started','profile_complete':False,'eligible':False}
+            if not row: return {'status':'not_started','profile_complete':False,'eligible':False,
+                                'direct_methods':list(self.direct.methods) if self.direct else []}
             result={'country':row['country'],'phone':row['phone'],'method':row['method'],
-                    'status':row['status'],'profile_complete':True,'eligible':eligible and row['status']=='approved'}
+                    'status':row['status'],'profile_complete':True,'eligible':eligible and row['status']=='approved',
+                    'direct_methods':list(self.direct.methods) if self.direct else [],
+                    'direct_attempt':bool(row['reference'] and row['reference'].startswith(PREFIX))}
             if row['ucode'] and row['status'] in ('in_progress','pending_review','action_required'):
                 result['verification_url']='https://identity.dojah.io/verify/'+token(row['ucode'])
             return result
@@ -60,6 +65,10 @@ class Onboarding:
         with self.store.tx() as c:
             identity=self._identity(c,user)
             row=self.store._one(c,'SELECT * FROM kyc_profiles WHERE user_id=?',(user,))
+            if row['reference'] and row['reference'].startswith(PREFIX):
+                if row['operation'] and now-row['last_attempt']<180: raise DomainError('VERIFICATION_BUSY')
+                if row['status']=='approved': raise DomainError('ALREADY_VERIFIED')
+                raise DomainError('DIRECT_VERIFICATION_RETRY_REQUIRED')
             if row['reference'] and row['status'] in ('in_progress','pending_review'):
                 if row['method']!=method: raise DomainError('ACTIVE_VERIFICATION_EXISTS')
                 resume=True
@@ -90,7 +99,7 @@ class Onboarding:
         with self.store.tx() as c:
             identity=self._identity(c,user)
             row=self.store._one(c,'SELECT * FROM kyc_profiles WHERE user_id=?',(user,))
-            if not row['reference'] or row['status']=='reverification_required': raise DomainError('NO_ACTIVE_VERIFICATION')
+            if not row['reference'] or row['reference'].startswith(PREFIX) or row['status']=='reverification_required': raise DomainError('NO_ACTIVE_VERIFICATION')
             if row['operation'] and now-row['last_attempt']<120: raise DomainError('VERIFICATION_BUSY')
             if now-row['last_attempt']<10: raise DomainError('VERIFICATION_RATE_LIMIT')
             c.execute('UPDATE kyc_profiles SET operation=?,last_attempt=? WHERE user_id=?',(op,now,user))
