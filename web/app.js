@@ -229,7 +229,33 @@ if(p==='Overview'){
  const feePanel=panel('Fees & reserved funds',null,...[['Incoming fees',d.incoming_fees_minor],['Transfer fees',d.payout_fees_minor],['Reserved funds',d.reserved_minor]].map(([k,v])=>el('p',k+': '+money(v))));feePanel.classList.add('fee-panel');
  left.append(cash,recent);right.append(partition,walletPanel,feePanel);lower.append(left,right);n.append(lower);return n
 }
-if(p==='Onboarding'){const d=await api('/onboarding');const n=card('Identity and salary account',el('p','Status: '+human(d.status)),form([['country','Country','select',[['NG','Nigeria']]],['phone','Nigerian mobile number','tel',null,false,d.phone||'']],'Save profile',async x=>{await api('/onboarding/profile','PUT',x);show(p)}));if(d.profile_complete&&!d.eligible)n.append(form([['method','Identity method','select',[['BVN','BVN'],['NIN','NIN']]]],'Start verification',async x=>{await api('/onboarding/verification','POST',x);show(p)}));if(d.verification_url){const url=new URL(d.verification_url);if(url.origin==='https://identity.dojah.io'&&url.pathname.startsWith('/verify/'))n.append(el('a','Open hosted identity verification',{href:url.href,target:'_blank',rel:'noopener noreferrer'}));n.append(actions(button('Refresh verification',async()=>{await api('/onboarding/refresh','POST');show(p)})))}if(d.eligible)n.append(button('Get salary account',async()=>{const r=await api('/onboarding/salary-account','POST');n.append(card('Confirmed funding details',table(['Bank','Account name','Account number'],r.accounts.map(a=>[a.bankName,a.accountName,a.accountNumber]))))}));return n}
+if(p==='Onboarding'){
+ const d=await api('/onboarding'),n=card('Identity and salary account',el('p','Status: '+human(d.status)),form([['country','Country','select',[['NG','Nigeria']]],['phone','Nigerian mobile number','tel',null,false,d.phone||'']],'Save profile',async x=>{await api('/onboarding/profile','PUT',x);show(p)}));
+ if(d.profile_complete&&!d.eligible){
+  const methods=(d.direct_methods||[]).filter(m=>!d.direct_attempt||m===d.method);
+  if(methods.length){
+   const labels={NIN:'NIN',BVN:'BVN'},testIds={NIN:'70123456789',BVN:'22222222222'};
+   const direct=card('Direct sandbox verification',el('p','Test identities only. Do not enter personal NIN, BVN or upload a real selfie. A provider-authorized test image is configured by the operator.'));
+   const f=form([['method','Test identity method','select',methods.map(m=>[m,labels[m]])],['number','Sandbox test identifier','text']],'Verify and create salary account',async (x,b)=>{
+    if(x.number!==testIds[x.method])throw Error('Use the documented sandbox test identifier.');
+    const version=generation;b.textContent='Verifying…';
+    try{await api('/onboarding/direct-verification','POST',x);if(version===generation)show(p,{message:'Sandbox verification and salary account creation complete.'});}
+    catch(e){if(version===generation)show(p,{message:e.message,error:true})}
+    finally{b.textContent='Verify and create salary account';}
+   });
+   const number=f.querySelector('[name=number]'),method=f.querySelector('[name=method]');
+   number.maxLength=11;number.inputMode='numeric';number.pattern='[0-9]{11}';number.autocomplete='off';
+   const hint=el('small','Use the documented test identifier: '+testIds[method.value],{class:'muted'});number.after(hint);
+   method.addEventListener('change',()=>{number.value='';hint.textContent='Use the documented test identifier: '+testIds[method.value]});
+   direct.append(f);n.append(direct);
+  }
+  if(!d.direct_attempt)n.append(form([['method','Identity method','select',[['BVN','BVN'],['NIN','NIN']]]],'Start verification',async x=>{await api('/onboarding/verification','POST',x);show(p)}));
+  else if(!methods.length)n.append(el('p','Direct verification is not configured. Contact the sandbox operator.'));
+  if(!d.direct_attempt&&d.verification_url){const url=new URL(d.verification_url);if(url.origin==='https://identity.dojah.io'&&url.pathname.startsWith('/verify/'))n.append(el('a','Open hosted identity verification',{href:url.href,target:'_blank',rel:'noopener noreferrer'}));n.append(actions(button('Refresh verification',async()=>{await api('/onboarding/refresh','POST');show(p)})))}
+ }
+ if(d.eligible)n.append(button('Get salary account',async()=>{const r=await api('/onboarding/salary-account','POST');n.append(card('Confirmed funding details',table(['Bank','Account name','Account number'],r.accounts.map(a=>[a.bankName,a.accountName,a.accountNumber]))))}));
+ return n
+}
 if(p==='Wallets'||p==='Beneficiaries'){
  const kind=p==='Wallets'?'wallet':'beneficiary';
  const ds=await api('/wallet-ledger/destinations?kind='+kind);
