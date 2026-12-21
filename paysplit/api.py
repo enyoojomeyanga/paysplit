@@ -311,7 +311,9 @@ def app_from_env():
             reconcile=sync_mode()=='reconciliation'
             ledger=WalletLedger(store,reconciliation=reconcile)
             inbox=None if reconcile else HePaidInbox(store,HePaidSignature(os.environ['HEPAID_WEBHOOK_SECRET']))
-            onboarding=Onboarding(store,DojahSandbox.from_env())
+            from .direct_kyc import DirectSandbox
+            dojah=DojahSandbox.from_env()
+            onboarding=Onboarding(store,dojah,direct=DirectSandbox.from_env(dojah))
             provisioning=Provisioning(onboarding,ledger,HePaidHTTP.from_env(),
                 product_id=os.environ['HEPAID_PRODUCT_ID'],organization_id=os.environ['HEPAID_ORGANIZATION_ID'])
             return create_app(store,auth=auth,wallet_ledger=ledger,hepaid_inbox=inbox,onboarding=onboarding,provisioning=provisioning)

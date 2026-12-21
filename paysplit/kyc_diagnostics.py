@@ -2,6 +2,7 @@
 import re
 
 from .dojah import evaluate, government_identity
+from .direct_kyc import PREFIX
 
 
 def inspect_verification(store,provider,email):
@@ -13,6 +14,8 @@ def inspect_verification(store,provider,email):
             (email.strip(),)).fetchone()
     if not row or not row['reference']:
         return {'status':'NO_VERIFICATION_FOUND'}
+    if row['reference'].startswith(PREFIX):
+        return {'status':'DIRECT_SANDBOX_ATTEMPT','saved_status':row['status']}
     result=provider.result(row['reference'])
     status=evaluate(result,row['reference'],row['method'])
     person=government_identity(result,row['method'])

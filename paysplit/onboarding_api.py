@@ -10,6 +10,11 @@ class Profile(BaseModel):
     country:Literal['NG']
     phone:Annotated[str,Field(min_length=11,max_length=14)]
 
+class DirectStart(BaseModel):
+    model_config=ConfigDict(extra='forbid',strict=True)
+    method:Literal['BVN','NIN']
+    number:Annotated[str,Field(pattern=r'^[0-9]{11}$')]
+
 class Start(BaseModel):
     model_config=ConfigDict(extra='forbid',strict=True)
     method:Literal['BVN','NIN']
@@ -32,6 +37,13 @@ def register_onboarding(app,onboarding,principal,provisioning=None):
         try: return onboarding.refresh(user)
         except KYCProviderError: raise HTTPException(503,'VERIFICATION_PROVIDER_UNAVAILABLE') from None
     if provisioning is not None:
+        @app.post('/v1/onboarding/direct-verification')
+        def direct(body:DirectStart,user:User):
+            try: return provisioning.verify_direct(user,body.method,body.number)
+            except KYCProviderError:
+                raise HTTPException(503,'VERIFICATION_PROVIDER_UNAVAILABLE') from None
+            except HePaidError:
+                raise HTTPException(503,'FUNDING_PROVIDER_UNAVAILABLE') from None
         @app.get('/v1/onboarding/salary-account')
         def salary_account(user:User):
             # Read only; never creates an account in response to a GET.
