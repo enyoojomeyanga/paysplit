@@ -49,6 +49,7 @@ class RuleProposal(BaseModel):
     value:Annotated[int,Field(strict=True,ge=1,le=MAX_MINOR)]
     priority:Annotated[int,Field(strict=True,ge=1,le=10)]
     active:bool=False
+    name:Annotated[str,Field(max_length=80)]|None=None
 
 class ReviewedRule(RuleProposal):
     revision:Annotated[str,Field(pattern=r'^[a-f0-9]{64}$')]
@@ -206,11 +207,12 @@ def register_wallet_api(app,ledger,auth,principal,bearer):
     def users(admin:Admin,limit:Limit=50,offset:Offset=0,search:Annotated[str,Query(max_length=100)]=''):
         with store.tx() as c:
             check_admin(c,admin,'hp_users_viewed','platform')
-            return [dict(x) for x in c.execute("""SELECT u.id,u.eligible,
+            return [dict(x) for x in c.execute("""SELECT u.id,u.eligible,i.email,i.first_name,i.last_name,
                 EXISTS(SELECT 1 FROM hp_wallet_binding b WHERE b.user_id=u.id) AS funding_account_bound,
                 COALESCE((SELECT SUM(s.gross) FROM hp_credit s WHERE s.user_id=u.id),0) AS gross_received_minor
-                FROM users u WHERE instr(lower(u.id),lower(?))>0 OR ?=''
-                ORDER BY u.id LIMIT ? OFFSET ?""",(search,search,limit,offset))]
+                FROM users u JOIN auth_identities i ON i.id=u.id AND i.role='customer'
+                WHERE lower(u.id||' '||i.first_name||' '||i.last_name||' '||i.email) LIKE lower(?) ESCAPE '!'
+                ORDER BY u.id LIMIT ? OFFSET ?""",('%'+search.replace('!','!!').replace('%','!%').replace('_','!_')+'%',limit,offset))]
 
 
     @app.get('/v1/wallet-ledger/destinations')
