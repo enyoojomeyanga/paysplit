@@ -72,21 +72,29 @@ class WalletLedger:
 
     def bind(self,user,*,reference,provider_id,product_id,organization_id):
         """Trusted provisioning service only, after independent account ownership checks."""
+        with self.store.tx() as c:
+            self._bind(c,user,reference=reference,provider_id=provider_id,
+                       product_id=product_id,organization_id=organization_id)
+
+    def _bind(self,c,user,*,reference,provider_id,product_id,organization_id):
+        """Bind within the caller's write transaction (including KYC approval)."""
         for v in (user,reference,provider_id,product_id,organization_id):
             self.store._identifier(v)
-        with self.store.tx() as c:
-            self.store._eligible(c,user)
-            existing=c.execute('SELECT * FROM hp_wallet_binding WHERE user_id=?',(user,)).fetchone()
-            values=(user,reference,provider_id,product_id,organization_id)
-            if existing:
-                if tuple(existing[k] for k in ('user_id','reference','provider_id','product_id','organization_id'))!=values:
-                    raise DomainError('WALLET_BINDING_CONFLICT')
-                return
-            if (c.execute('SELECT 1 FROM salary_receipts WHERE user_id=?',(user,)).fetchone()
-                or c.execute('SELECT 1 FROM collection_bindings WHERE user_id=?',(user,)).fetchone()
-                or any(self.store._balance(c,r['id']) for r in c.execute('SELECT id FROM accounts WHERE user_id=?',(user,)))):
-                raise DomainError('LEGACY_FUNDS_NOT_ALLOWED')
-            c.execute('INSERT INTO hp_wallet_binding VALUES (?,?,?,?,?)',values)
+        self.store._eligible(c,user)
+        existing=c.execute('SELECT * FROM hp_wallet_binding WHERE user_id=?',(user,)).fetchone()
+        values=(user,reference,provider_id,product_id,organization_id)
+        if existing:
+            if tuple(existing[k] for k in ('user_id','reference','provider_id','product_id','organization_id'))!=values:
+                raise DomainError('WALLET_BINDING_CONFLICT')
+            return
+        self._require_no_legacy_funds(c,user)
+        c.execute('INSERT INTO hp_wallet_binding VALUES (?,?,?,?,?)',values)
+
+    def _require_no_legacy_funds(self,c,user):
+        if (c.execute('SELECT 1 FROM salary_receipts WHERE user_id=?',(user,)).fetchone()
+            or c.execute('SELECT 1 FROM collection_bindings WHERE user_id=?',(user,)).fetchone()
+            or any(self.store._balance(c,r['id']) for r in c.execute('SELECT id FROM accounts WHERE user_id=?',(user,)))):
+            raise DomainError('LEGACY_FUNDS_NOT_ALLOWED')
 
     def _binding(self,c,user):
         return self.store._one(c,'SELECT * FROM hp_wallet_binding WHERE user_id=?',(user,))
