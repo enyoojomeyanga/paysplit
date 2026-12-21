@@ -7,6 +7,7 @@ import ssl
 from urllib.request import Request, build_opener, HTTPSHandler, ProxyHandler
 from urllib.parse import urlencode
 from urllib.error import HTTPError, URLError
+from .dojah_prefill import hosted_request
 from .hepaid_http import NoRedirect, _unique, _bad_constant
 
 BASE='https://sandbox.dojah.io/api/v1/kyc/verification'
@@ -57,9 +58,8 @@ class DojahSandbox:
 
     def initiate(self,user,method,first,last):
         if method not in ('BVN','NIN'): raise ValueError('Unsupported ID type')
-        result=self._request(BASE+'/initiate',{'widget_id':self._widget,
-            'type':method.lower()+'_with_selfie','first_name':first,'last_name':last,
-            'metadata':{'customer_id':user}})
+        body=hosted_request(self._widget,user,method,first,last)
+        result=self._request(BASE+'/initiate',body)
         entity=result.get('entity')
         if not isinstance(entity,dict): raise KYCProviderError('INVALID_PROVIDER_RESPONSE')
         return token(entity.get('reference_id'),10),token(entity.get('ucode'))
@@ -145,3 +145,4 @@ def evaluate(record,reference,method):
         or not isinstance(selfie,dict) or selfie.get('status') is not True):
         return 'action_required'
     return 'approved'
+
