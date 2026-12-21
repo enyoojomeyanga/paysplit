@@ -73,3 +73,31 @@ def test_operator_resolve_only_once_and_archived_guard(env):
     provider.resolve_bank_account.assert_called_once()
     with pytest.raises(sqlite3.IntegrityError):
         Authorizations(ledger).approve(USER,d['id'],'058','0000000001','Sandbox Recipient')
+
+
+def test_named_rule_stale_rename_and_legacy_compatibility(env):
+    store,ledger,rules=service(env)
+    store.add_destination(USER,'named-goal','wallet')
+    arguments=dict(method='percentage',value=1250,priority=1,active=True)
+    initial=rules.review(USER,'named-goal',**arguments,name='Emergency reserve')
+    saved=rules.save(USER,'named-goal',**arguments,name='Emergency reserve',revision=initial['revision'])
+    assert saved['name']=='Emergency reserve'
+    assert Configuration(ledger).detail(USER,'named-goal')['rule']['name']=='Emergency reserve'
+    Authorizations(ledger).enable(USER,{})
+    a=rules.review(USER,'named-goal',**arguments,name='New name')
+    b=rules.review(USER,'named-goal',**arguments,name='Stale name')
+    assert not a['changes_automatic_consent']
+    rules.save(USER,'named-goal',**arguments,name='New name',revision=a['revision'])
+    with pytest.raises(DomainError,match='PREVIEW_STALE'):
+        rules.save(USER,'named-goal',**arguments,name='Stale name',revision=b['revision'])
+    omitted=rules.review(USER,'named-goal',**arguments)
+    assert omitted['name']=='New name'
+    rules.save(USER,'named-goal',**arguments,revision=omitted['revision'])
+    assert Configuration(ledger).detail(USER,'named-goal')['rule']['name']=='New name'
+    with store.connect() as c:
+        assert c.execute('SELECT enabled FROM hp_auto_policy WHERE user_id=?',(USER,)).fetchone()[0]==1
+    with pytest.raises(DomainError,match='INVALID_RULE_NAME'):
+        rules.review(USER,'named-goal',**arguments,name='x'*81)
+    Configuration(ledger).migrate()
+    assert Configuration(ledger).detail(USER,'named-goal')['rule']['name']=='New name'
+    assert not ledger.verify()

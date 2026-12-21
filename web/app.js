@@ -1,6 +1,6 @@
 // Same-origin API client. Session token is memory-only, never persisted.
 const view=document.querySelector('#view'), nav=document.querySelector('#nav'), notice=document.querySelector('#notice'), heading=document.querySelector('h1'), intro=document.querySelector('main > p'), logout=document.querySelector('#logout');
-let token='', identity=null, page='Sign in', generation=0, authEmail='';
+let token='', identity=null, page='Sign in', generation=0, authEmail='', ruleFor='';
 const el=(tag,text,attrs={})=>{const n=document.createElement(tag);if(text!==null)n.textContent=String(text);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,String(v));return n};
 const money=v=>Number.isSafeInteger(v)?new Intl.NumberFormat('en-NG',{style:'currency',currency:'NGN'}).format(v/100):'Unavailable';
 const human=v=>String(v??'Unavailable').replaceAll('_',' ');
@@ -11,9 +11,12 @@ if(!r.ok){let d;try{d=await r.json()}catch{}if(r.status===401&&requestToken&&req
 function button(text,fn,secondary=false){const b=el('button',text,{type:'button'});if(secondary)b.className='secondary';b.addEventListener('click',async()=>{b.disabled=true;say();try{await fn()}catch(e){say(e.message,true)}finally{b.disabled=false}});return b}
 function card(title,...children){const n=el('section',null,{class:'card'});n.append(el('h2',title),...children);return n}
 function table(headers,rows){if(!rows.length)return el('p','No records yet.',{class:'muted'});const wrap=el('div',null,{class:'table-wrap',tabindex:'0',role:'region','aria-label':headers.join(', ')}),t=el('table',null),head=el('thead',null),tr=el('tr',null);headers.forEach(h=>tr.append(el('th',h,{scope:'col'})));head.append(tr);t.append(head);const body=el('tbody',null);rows.forEach(row=>{const r=el('tr',null);row.forEach(v=>{const cell=el('td',null);cell.append(v instanceof Node?v:document.createTextNode(String(v??'—')));r.append(cell)});body.append(r)});t.append(body);wrap.append(t);return wrap}
-function form(fields,submit,action){const f=el('form',null);for(const field of fields){const [name,label,type='text',options,optional=false,initial='']=field;const id='field-'+name+'-'+Math.random().toString(36).slice(2);f.append(el('label',label,{for:id}));let input;if(type==='select'){input=el('select',null,{id,name,required:''});options.forEach(([v,l])=>input.append(el('option',l,{value:v})));}else{input=el('input',null,{id,name,type,required:'',maxlength:128});if(type==='number'){input.min='0';input.step='1'}if(type==='password')input.autocomplete=name==='current_password'||(name==='password'&&page==='Sign in')?'current-password':'new-password';if(type==='email')input.autocomplete='email'}if(optional)input.removeAttribute('required');input.value=initial||input.value;f.append(input)}const b=el('button',submit,{type:'submit'});f.append(b);f.addEventListener('submit',async e=>{e.preventDefault();b.disabled=true;say();try{await action(Object.fromEntries(new FormData(f)))}catch(e){say(e.message,true)}finally{b.disabled=false}});return f}
+function form(fields,submit,action){const f=el('form',null);for(const field of fields){const [name,label,type='text',options,optional=false,initial='']=field;const id='field-'+name+'-'+Math.random().toString(36).slice(2);f.append(el('label',label,{for:id}));let input;if(type==='select'){input=el('select',null,{id,name,required:''});options.forEach(([v,l])=>input.append(el('option',l,{value:v})));}else{input=el('input',null,{id,name,type,required:'',maxlength:128});if(type==='number'){input.min='0';input.step='1'}if(type==='password')input.autocomplete=name==='current_password'||(name==='password'&&page==='Sign in')?'current-password':'new-password';if(type==='email')input.autocomplete='email'}if(optional)input.removeAttribute('required');input.value=initial||input.value;f.append(input)}const b=el('button',submit,{type:'submit'});f.append(b);let busy=false;f.addEventListener('submit',async e=>{e.preventDefault();if(busy)return;busy=true;const version=generation,values=Object.fromEntries(new FormData(f)),controls=[...f.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled)')];controls.forEach(x=>x.disabled=true);say();try{await action(values,e.submitter)}catch(e){if(version===generation)say(e.message,true)}finally{busy=false;controls.forEach(x=>x.disabled=false)}});return f}
 function actions(...nodes){const d=el('div',null,{class:'actions'});d.append(...nodes);return d}
-function amount(v){if(!/^[0-9]+$/.test(v)||!Number.isSafeInteger(Number(v)))throw Error('Enter a whole number of kobo or basis points.');return Number(v)}
+function amount(v){if(!/^[0-9]+$/.test(v)||!Number.isSafeInteger(Number(v)))throw Error('Enter a whole number.');return Number(v)}
+function hundredths(v,label){const m=/^([0-9]{1,12})(?:\.([0-9]{1,2}))?$/.exec(String(v).trim());if(!m)throw Error('Enter '+label+' with at most two decimal places.');return Number(m[1])*100+Number((m[2]||'').padEnd(2,'0'))}
+const naira=v=>hundredths(v,'an amount in naira');
+const personName=r=>[r.first_name,r.last_name].filter(Boolean).join(' ')||r.id;
 const customerPages=['Overview','Onboarding','Wallets','Beneficiaries','Split rules','Run now','Transactions','Notifications','Settings'];
 const adminPages=['Admin overview','Users','Salary receipts','Test pay-ins','Events','Reservations','Outbound','Mail queue','Settings'];
 const navTitles={'Overview':'Dashboard','Wallets':'My wallet','Split rules':'Split rules','Transactions':'Transactions','Admin overview':'Overview','Users':'Manage users'};
@@ -45,6 +48,7 @@ const authCopy={
 };
 function authFromURL(){return Object.keys(authRoutes).find(p=>'#'+authRoutes[p]===location.hash)||'Sign in'}
 function show(next,{historyMode='push',message='',error=false}={}){
+ if(next!=='Split rules'||!identity)ruleFor='';
  page=next;const version=++generation,guest=!identity;
  if(guest&&historyMode!=='none'){
   const destination='#'+(authRoutes[next]||authRoutes['Sign in']);
@@ -162,7 +166,7 @@ function panel(title,action,...children){const n=el('section',null,{class:'card'
 function moneySafe(v){return Number.isSafeInteger(v)&&v>=0?v:0}
 function greeting(){const hour=Number(new Intl.DateTimeFormat('en-GB',{hour:'2-digit',hourCycle:'h23',timeZone:'Africa/Lagos'}).format(new Date()));return hour<12?'Good morning':hour<18?'Good afternoon':'Good evening'}
 function nameOf(){return identity?.first_name||identity?.email?.split('@')[0]||'there'}
-function dateLabel(v){if(!v)return 'Not set';const t=new Date(v);return Number.isNaN(t.valueOf())?'Not recorded':new Intl.DateTimeFormat('en-NG',{day:'numeric',month:'short',year:'numeric',timeZone:'Africa/Lagos'}).format(t)}
+function dateLabel(v,withTime=false){if(!v)return 'Not set';const t=new Date(v);return Number.isNaN(t.valueOf())?'Not recorded':new Intl.DateTimeFormat('en-NG',{day:'numeric',month:'short',year:'numeric',...(withTime?{hour:'2-digit',minute:'2-digit',timeZoneName:'short'}:{}),timeZone:'Africa/Lagos'}).format(t)}
 function statusPill(v){const status=human(v),cls=['successful','succeeded','active','eligible'].includes(String(v).toLowerCase())?'good':['failed','reversed','rejected'].includes(String(v).toLowerCase())?'bad':'';return el('span',status,{class:'status-pill '+cls})}
 function partitionGraph(d){
  const n=el('div',null,{class:'partition'}),svg=svgNode('svg',{viewBox:'0 0 220 220','aria-hidden':'true',focusable:'false'}),r=83,c=2*Math.PI*r;
@@ -189,6 +193,7 @@ function cashGraph(rows){
  svg.append(svgNode('text',{x:39,y:109,'text-anchor':'end',class:'chart-label'},'0'));
  return svg
 }
+async function namesById(){const [w,b]=await Promise.all(['wallet','beneficiary'].map(k=>api('/wallet-ledger/destinations?kind='+k)));return Object.fromEntries([...w,...b].map(d=>[d.id,d.name]))}
 async function render(p){
 if(!identity)return renderAuth(p);
 if(p==='Overview'){
@@ -213,7 +218,7 @@ if(p==='Overview'){
  const left=el('div',null,{class:'dashboard-column'}),right=el('div',null,{class:'dashboard-column'}),lower=el('div',null,{class:'dashboard-lower'});
  const legend=el('div',null,{class:'chart-legend'});legend.append(el('span','Net salary received',{class:'legend-item'}),el('span','Successful allocations',{class:'legend-item out'}));
  const cash=panel('Salary allocation & split cash flow',null,el('div',money(d.gross_received_minor),{class:'metric'}),el('small','Gross salary received · all history'),legend,cashGraph(rows),el('small','Chart uses up to 100 most recent recorded transactions.'));cash.classList.add('cash-panel');
- const recent=panel('Recent activity & splits',button('View full history ›',()=>show('Transactions'),true),table(['Destination / activity','Date','Status','Amount'],rows.slice(0,5).map(x=>[wallets.find(w=>w.id===x.destination_id)?.name||x.description,dateLabel(x.recorded_at),statusPill(x.status),money(x.actual_minor)])));recent.classList.add('recent-panel');
+ const recent=panel('Recent activity & splits',button('View full history ›',()=>show('Transactions'),true),table(['Destination / activity','Date','Status','Amount'],rows.slice(0,5).map(x=>[wallets.find(w=>w.id===x.destination_id)?.name||x.description,dateLabel(x.recorded_at,true),statusPill(x.status),money(x.actual_minor)])));recent.classList.add('recent-panel');
  const parts=el('div',null,{class:'partition-legend'});
  for(const [label,value] of [['Savings wallets',d.wallet_balance_minor],['Transfers & bills',d.beneficiary_settled_minor]]){const k=el('div',null);k.append(el('strong',money(value)),el('small',label));parts.append(k)}
  const partition=panel('Salary partition',button('See rules ›',()=>show('Split rules'),true),partitionGraph(d),parts,el('small','Current balances and completed payouts · all history.'));partition.classList.add('partition-panel');
@@ -245,39 +250,51 @@ if(p==='Wallets'||p==='Beneficiaries'){
   return item;
  }
  ds.forEach(d=>n.append(showDetails(d)));
- n.append(card(kind==='wallet'?'Create wallet':'Create beneficiary draft',form(fields(),'Save',async d=>{await api('/wallet-ledger/destinations','POST',{kind,...payload(d)});show(p)})));
+ const creator=form(fields(),'Save',async(d,submitter)=>{const version=generation;const made=await api('/wallet-ledger/destinations','POST',{kind,...payload(d)});if(version!==generation)return;if(submitter?.value==='with-rule'){ruleFor=made.id;show('Split rules')}else show(p)});
+ creator.append(el('button','Save and create rule',{type:'submit',class:'secondary',value:'with-rule'}));
+ n.append(card(kind==='wallet'?'Create wallet':'Create beneficiary draft',creator));
  return n;
 }
 if(p==='Split rules'){
+ const requestedDestination=ruleFor;ruleFor='';
  const [wallets,beneficiaries,rs]=await Promise.all([api('/wallet-ledger/destinations?kind=wallet'),api('/wallet-ledger/destinations?kind=beneficiary'),api('/rules')]);
  const ds=[...wallets,...beneficiaries];
+ if(requestedDestination&&!ds.some(x=>x.id===requestedDestination))ds.push(await api('/wallet-ledger/destinations/'+requestedDestination));
  const n=card('Allocation rules',el('p','Review rule changes before saving. Changing a rule disables automatic consent until you authorize the updated set.'));
  const list=el('div',null),editor=el('div',null);
  function edit(initial={}){
   editor.replaceChildren();
   const review=el('div',null);
   const selected=initial.destination_id||ds[0]?.id||'';
-  const controls=form([['destination','Destination','select',ds.map(x=>[x.id,x.name+' · '+x.kind]),false,selected],['method','Allocation method','select',[['fixed','Fixed amount (kobo)'],['percentage','Percentage (basis points; 100 = 1%)']],false,initial.method||'fixed'],['value','Value','number',null,false,String(initial.value??'')],['priority','Priority (1–10)','number',null,false,String(initial.priority??1)],['active','Rule state','select',[['false','Draft or inactive'],['true','Active']],false,initial.active?'true':'false']],'Review rule',async d=>{
-   const proposed={method:d.method,value:amount(d.value),priority:amount(d.priority),active:d.active==='true'};
+  const existing=ds.find(d=>d.id===selected)?.rule;
+  initial=existing||{};
+  const controls=form([['name','Rule name','text',null,false,existing?.name||''],['destination','Destination','select',ds.map(x=>[x.id,x.name+' · '+x.kind]),false,selected],['method','Allocation method','select',[['fixed','Fixed amount (₦)'],['percentage','Percentage (%)']],false,initial.method||'fixed'],['value','Amount (₦) or percentage (%)','text',null,false,initial.value==null?'':String(initial.value/100)],['priority','Priority (1–10)','number',null,false,String(initial.priority??1)],['active','Rule state','select',[['false','Draft or inactive'],['true','Active']],false,initial.active?'true':'false']],'Review rule',async d=>{
+   const name=d.name.trim();if(!name||name.length>80)throw Error('Enter a rule name of 1–80 characters.');
+   const value=hundredths(d.value,d.method==='fixed'?'an amount in naira':'a percentage');
+   if(value===0||d.method==='percentage'&&value>10000)throw Error(d.method==='fixed'?'Enter an amount greater than zero.':'Enter a percentage greater than 0 and no more than 100.');
+   const proposed={name,method:d.method,value,priority:amount(d.priority),active:d.active==='true'};
    const path='/wallet-ledger/destinations/'+d.destination+'/rule';
    const r=await api(path+'/review','POST',proposed);
-   review.replaceChildren(card('Confirm rule details',el('p','Destination: '+r.destination_name),el('p','Allocation: '+(proposed.method==='fixed'?money(proposed.value):(proposed.value/100)+'% of original gross salary')),el('p','Priority: '+proposed.priority),el('p','State: '+(proposed.active?'Active':'Inactive')),el('p',r.changes_automatic_consent?'Automatic allocation consent will be disabled.':'No material rule change.'),actions(button('Confirm rule change',async()=>{await api(path+'/reviewed','PUT',{...proposed,revision:r.revision});show(p)}),button('Cancel review',()=>review.replaceChildren(),true))));
+   review.replaceChildren(card('Confirm rule details',el('p','Rule: '+r.name),el('p','Destination: '+r.destination_name),el('p','Allocation: '+(proposed.method==='fixed'?money(proposed.value):(proposed.value/100)+'% of original gross salary')),el('p','Priority: '+proposed.priority),el('p','State: '+(proposed.active?'Active':'Inactive')),el('p',r.changes_automatic_consent?'Automatic allocation consent will be disabled.':'No material rule change.'),actions(button('Confirm rule change',async()=>{await api(path+'/reviewed','PUT',{...proposed,revision:r.revision});show(p)}),button('Cancel review',()=>review.replaceChildren(),true))));
   });
+  controls.querySelector('[name=name]').maxLength=80;
+  controls.querySelector('[name=destination]').addEventListener('change',e=>edit({destination_id:e.target.value}));
+  controls.querySelector('[name=priority]').min='1';controls.querySelector('[name=priority]').max='10';
   controls.addEventListener('input',()=>review.replaceChildren());
   editor.append(controls,review);
  }
  function renderList(filter='all'){
   const visible=rs.filter(r=>filter==='all'||(filter==='active'?r.active:!r.active));
-  list.replaceChildren(table(['Destination','Method','Value','Priority','State','Edit'],visible.map(r=>[ds.find(d=>d.id===r.destination_id)?.name||r.destination_id,r.method,r.method==='fixed'?money(r.value):r.value/100+'%',r.priority,r.active?'Active':'Inactive',button('Edit',()=>edit(r),true)])));
+  list.replaceChildren(table(['Rule','Destination','Method','Value','Priority','State','Edit'],visible.map(r=>[ds.find(d=>d.id===r.destination_id)?.rule?.name||'Unnamed',ds.find(d=>d.id===r.destination_id)?.name||r.destination_id,r.method,r.method==='fixed'?money(r.value):r.value/100+'%',r.priority,r.active?'Active':'Inactive',button('Edit',()=>edit(r),true)])));
  }
  n.append(actions(button('All rules',()=>renderList(),true),button('Active rules',()=>renderList('active'),true),button('Inactive rules',()=>renderList('inactive'),true)),list);
  renderList();
- if(ds.length){n.append(card('Create or edit a rule',editor));edit()}else n.append(el('p','Create a wallet or beneficiary first.'));
+ if(ds.length){n.append(card('Create or edit a rule',editor));edit(requestedDestination?{destination_id:requestedDestination}:{})}else n.append(el('p','Create a wallet or beneficiary first.'));
  return n;
 }
-if(p==='Run now'){const [receipts,rules,policy]=await Promise.all([api('/wallet-ledger/receipts'),api('/rules'),api('/wallet-ledger/automation')]);const destinations=await api('/destinations');const beneficiaries=rules.filter(r=>r.active&&destinations.some(d=>d.id===r.destination_id&&d.kind==='beneficiary'));const caps=beneficiaries.map(r=>['cap_'+r.destination_id,'Maximum fee (kobo) · '+r.destination_id,'number']);function capValues(d){return Object.fromEntries(beneficiaries.map(r=>[r.destination_id,amount(d['cap_'+r.destination_id])]))}const n=card('Automatic allocation',el('p',policy.enabled?'Enabled':'Disabled'),form(caps,'Authorize current rules',async d=>{await api('/wallet-ledger/automation','PUT',{fee_caps:capValues(d)});show(p)}),button('Disable automatic allocation',async()=>{await api('/wallet-ledger/automation','DELETE');show(p)},true));if(receipts.length)n.append(card('Manual run',form([['receipt_id','Confirmed salary','select',receipts.map(r=>[r.id,r.cycle+' · '+money(r.gross_minor)])],...caps],'Preview allocation',async d=>{const body={receipt_id:d.receipt_id,fee_caps:capValues(d)};const preview=await api('/wallet-ledger/preview','POST',body);n.append(card('Review before confirmation',el('p','Remaining after planned allocations: '+money(preview.remaining_minor)),table(['Destination','Requested','Fee cap','Status'],preview.rows.map(x=>[x.destination_id,money(x.requested_minor),money(x.fee_cap_minor),human(x.status)])),button('Confirm this allocation',async()=>{const run=await api('/wallet-ledger/runs','POST',{...body,revision:preview.revision});say('Run recorded: '+human(run.status));show('Transactions')})))})));else n.append(el('p','No confirmed salary receipts yet.'));return n}
+if(p==='Run now'){const [receipts,rules,policy]=await Promise.all([api('/wallet-ledger/receipts'),api('/rules'),api('/wallet-ledger/automation')]);const destinations=await api('/destinations');const destinationNames=await namesById();const beneficiaries=rules.filter(r=>r.active&&destinations.some(d=>d.id===r.destination_id&&d.kind==='beneficiary'));const caps=beneficiaries.map(r=>['cap_'+r.destination_id,'Maximum fee (₦) · '+(destinationNames[r.destination_id]||'Beneficiary'),'text']);function capValues(d){return Object.fromEntries(beneficiaries.map(r=>[r.destination_id,naira(d['cap_'+r.destination_id])]))}const n=card('Automatic allocation',el('p',policy.enabled?'Enabled':'Disabled'),form(caps,'Authorize current rules',async d=>{await api('/wallet-ledger/automation','PUT',{fee_caps:capValues(d)});show(p)}),button('Disable automatic allocation',async()=>{await api('/wallet-ledger/automation','DELETE');show(p)},true));if(receipts.length)n.append(card('Manual run',form([['receipt_id','Confirmed salary','select',receipts.map(r=>[r.id,r.cycle+' · '+money(r.gross_minor)])],...caps],'Preview allocation',async d=>{const body={receipt_id:d.receipt_id,fee_caps:capValues(d)};const preview=await api('/wallet-ledger/preview','POST',body);n.append(card('Review before confirmation',el('p','Remaining after planned allocations: '+money(preview.remaining_minor)),table(['Destination','Requested','Fee cap','Status'],preview.rows.map(x=>[destinationNames[x.destination_id]||x.destination_id,money(x.requested_minor),money(x.fee_cap_minor),human(x.status)])),button('Confirm this allocation',async()=>{const run=await api('/wallet-ledger/runs','POST',{...body,revision:preview.revision});say('Run recorded: '+human(run.status));show('Transactions')})))})));else n.append(el('p','No confirmed salary receipts yet.'));return n}
 if(p==='Transactions'){
- const n=card('Transaction history',el('p','Dates filter UTC recording dates. Pending and reversed activity remains visible.'));
+ const n=card('Transaction history',el('p','Times are displayed in WAT. Date filters use UTC recording dates. Pending and reversed activity remains visible.'));
  const result=el('div',null);let filters={},offset=0;
  const download=async(path,name)=>{
   const r=await fetch('/v1'+path,{headers:{Authorization:'Bearer '+token},cache:'no-store',redirect:'error'});
@@ -293,7 +310,7 @@ if(p==='Transactions'){
     const d=await api('/wallet-ledger/transactions/'+x.kind+'/'+x.reference);
     const detail=card('Transaction details',...[
       ['Reference',d.reference],['Source',d.source],['Destination',d.destination],['Recorded UTC',d.recorded_at],
-      ['Provider payment time',d.provider_paid_at],['Provider reference',d.provider_reference],
+      ['Provider payment time',dateLabel(d.provider_paid_at,true)],['Provider reference',d.provider_reference],
       ['Requested',money(d.requested_minor)],['Actual',money(d.actual_minor)],['Charged fee',money(d.charged_fee_minor)],
       ['Reversed principal',money(d.reversed_minor)],['Status',human(d.status)],['Reason',d.reason],
       ['Split execution',d.run_id],['Rule',d.rule_id]
@@ -301,16 +318,16 @@ if(p==='Transactions'){
     if(d.receipt_available)detail.append(button('Download receipt (PDF)',()=>download('/wallet-ledger/transactions/'+d.kind+'/'+d.reference+'/receipt.pdf','paysplit-receipt.pdf')));
     if(d.run_id)detail.append(button('Inspect split execution',async()=>{const r=await api('/wallet-ledger/runs/'+d.run_id);detail.append(card('Split breakdown',el('p','Status: '+human(r.status)),table(['Priority','Destination','Requested','Status'],r.allocations.map(a=>[a.priority??'Not recorded',a.destination_id,money(a.requested),human(a.status)]))))},true));
     n.append(detail);
-   },true),x.recorded_at||'Unknown',money(x.requested_minor),money(x.actual_minor),money(x.charged_fee_minor),human(x.status)])));
+   },true),dateLabel(x.recorded_at,true),money(x.requested_minor),money(x.actual_minor),money(x.charged_fee_minor),human(x.status)])));
   const prev=button('Previous',async()=>{offset=Math.max(0,offset-20);await load()},true),next=button('Next',async()=>{offset+=20;await load()},true);
   prev.disabled=offset===0;next.disabled=rows.length<20;result.append(actions(prev,next));
  }
- const destinations=await api('/destinations');
- n.append(form([['kind','Transaction type','select',[['','All'],['salary','Salary'],['wallet','Savings allocation'],['beneficiary','Beneficiary transfer']],true],['status','Status','select',[['','All'],...['successful','reserved','waiting','failed','reversed','skipped_zero','skipped_insufficient','skipped_fee_unapproved'].map(v=>[v,human(v)])],true],['destination','Destination','select',[['','All'],...destinations.map(x=>[x.id,x.id])],true],['search','Search reference or description','text',null,true],['start','From date (UTC)','date',null,true],['end','To date (UTC)','date',null,true]],'Apply filters',async d=>{filters=Object.fromEntries(Object.entries(d).filter(([,v])=>v));offset=0;await load()}),result);
+ const destinations=await api('/destinations'),names=await namesById();
+ n.append(form([['kind','Transaction type','select',[['','All'],['salary','Salary'],['wallet','Savings allocation'],['beneficiary','Beneficiary transfer']],true],['status','Status','select',[['','All'],...['successful','reserved','waiting','failed','reversed','skipped_zero','skipped_insufficient','skipped_fee_unapproved'].map(v=>[v,human(v)])],true],['destination','Destination','select',[['','All'],...destinations.map(x=>[x.id,names[x.id]||x.id])],true],['search','Search reference or description','text',null,true],['start','From date (UTC)','date',null,true],['end','To date (UTC)','date',null,true]],'Apply filters',async d=>{filters=Object.fromEntries(Object.entries(d).filter(([,v])=>v));offset=0;await load()}),result);
  n.append(card('Account statement',el('p','Statements use posted journal entries, not the filtered activity list. Opening and closing balances include the selected period.'),form([['start','From date (UTC)','date',null,true],['end','To date (UTC)','date',null,true],['format','Format','select',[['csv','CSV'],['pdf','PDF']]]],'Download statement',async d=>{const q=new URLSearchParams(Object.fromEntries(Object.entries(d).filter(([k,v])=>k!=='format'&&v)));await download('/statements/'+d.format+'?'+q,'paysplit-statement.'+d.format)})));
  await load();return n;
 }
-if(p==='Notifications'){const r=await api('/notifications');return card('Notifications',table(['Event','Time','State'],r.map(x=>[human(x.event),x.recorded_at,x.read_at?'Read':button('Mark read',async()=>{await api('/notifications/'+x.id+'/read','PUT');show(p)})])))}
+if(p==='Notifications'){const r=await api('/notifications');return card('Notifications',table(['Event','Time','State'],r.map(x=>[human(x.event),dateLabel(x.recorded_at,true),x.read_at?'Read':button('Mark read',async()=>{await api('/notifications/'+x.id+'/read','PUT');show(p)})])))}
 if(p==='Settings'){
  const n=card('Account',el('p',identity.email||identity.id),el('p','Role: '+identity.role),button('Request password reset',async()=>{if(!identity.email)throw Error('Email unavailable. Sign out and use forgot password.');await api('/auth/forgot-password','POST',{email:identity.email});say('Reset request accepted. Check your email.')}));
  n.append(card('Change password',el('p','Changing your password signs you out of every session.'),form([['current_password','Current password','password'],['new_password','New password (minimum 15 characters)','password'],['confirm_password','Confirm new password','password']],'Change password',async d=>{
@@ -341,31 +358,32 @@ if(p==='Admin overview'||p==='Users'){
  let offset=0,search='';
  async function load(){
   const rows=await api('/admin/wallet-ledger/users?limit=20&offset='+offset+'&search='+encodeURIComponent(search));
-  list.replaceChildren(table(['User','Eligibility','Funding account','Gross received'],rows.map(x=>[button(x.id,async()=>{
+  list.replaceChildren(table(['User','Email','Eligibility','Funding account','Gross received'],rows.map(x=>[button(personName(x),async()=>{
    const d=await api('/admin/wallet-ledger/users/'+x.id);
    const [history,configuration]=await Promise.all([api('/admin/wallet-ledger/users/'+x.id+'/transactions'),api('/admin/wallet-ledger/users/'+x.id+'/configuration')]);
+   const names=Object.fromEntries(configuration.map(d=>[d.id,d.name]));
    const details=card('Customer summary',...Object.entries(d).filter(([k])=>k.endsWith('_minor')).map(([k,v])=>el('p',human(k.replace('_minor',''))+': '+money(v))));
    const executions=history.map(r=>{
     const inspect=r.run_id?button('Inspect',async()=>{
      const run=await api('/admin/wallet-ledger/runs/'+r.run_id);
-     details.append(card('Execution '+human(run.status),table(['Priority','Destination','Requested','Status'],run.allocations.map(a=>[a.priority??'Not recorded',a.destination_id,money(a.requested),human(a.status)]))));
+     details.append(card('Execution '+human(run.status),table(['Priority','Destination','Requested','Status'],run.allocations.map(a=>[a.priority??'Not recorded',names[a.destination_id]||a.destination_id,money(a.requested),human(a.status)]))));
     },true):'—';
     return [human(r.kind),money(r.actual_minor),human(r.status),inspect];
    });
-   details.append(card('Destinations and rules',table(['Name','Category','Rule','Priority'],configuration.map(d=>[d.name,d.category,d.rule?human(d.rule.method):'None',d.rule?.priority]))));
+   details.append(card('Destinations and rules',table(['Name','Category','Rule','Priority'],configuration.map(d=>[d.name,d.category,d.rule?(d.rule.name||human(d.rule.method)):'None',d.rule?.priority]))));
    details.append(card('Recent activity',table(['Type','Actual','Status','Execution'],executions)));
    result.append(details);
-  },true),x.eligible?'Eligible':'Restricted',x.funding_account_bound?'Bound':'Not bound',money(x.gross_received_minor)])));
+  },true),x.email||'—',x.eligible?'Eligible':'Restricted',x.funding_account_bound?'Bound':'Not bound',money(x.gross_received_minor)])));
   const prev=button('Previous',async()=>{offset=Math.max(0,offset-20);await load()},true);
   const next=button('Next',async()=>{offset+=20;await load()},true);
   prev.disabled=offset===0;next.disabled=rows.length<20;
   list.append(actions(prev,next));
  }
- result.append(form([['search','Search user reference','text',null,true]],'Search',async d=>{offset=0;search=d.search;await load()}),list,el('p','Eligible users with a bound salary account can be selected under Test pay-ins. No direct balance injection is available.',{class:'muted'}));await load();n.append(result);return n;
+ result.append(form([['search','Search name, email or user reference','text',null,true]],'Search',async d=>{offset=0;search=d.search;await load()}),list,el('p','Eligible users with a bound salary account can be selected under Test pay-ins. No direct balance injection is available.',{class:'muted'}));await load();n.append(result);return n;
 }
 if(p==='Salary receipts'){
  const n=card('Confirmed salary receipts'),list=el('div',null);let offset=0,filter={};
- async function load(){const q=new URLSearchParams({...filter,limit:20,offset});const rows=await api('/admin/wallet-ledger/salary-receipts?'+q);list.replaceChildren(table(['User','Cycle','Gross','Net','Fee','Paid at'],rows.map(r=>[r.user_id,r.cycle,money(r.gross_minor),money(r.net_minor),money(r.fee_minor),r.paid_at])));const prev=button('Previous',async()=>{offset=Math.max(0,offset-20);await load()},true),next=button('Next',async()=>{offset+=20;await load()},true);prev.disabled=offset===0;next.disabled=rows.length<20;list.append(actions(prev,next))}
+ async function load(){const q=new URLSearchParams({...filter,limit:20,offset});const rows=await api('/admin/wallet-ledger/salary-receipts?'+q);list.replaceChildren(table(['User','Cycle','Gross','Net','Fee','Paid at'],rows.map(r=>[r.user_id,r.cycle,money(r.gross_minor),money(r.net_minor),money(r.fee_minor),dateLabel(r.paid_at,true)])));const prev=button('Previous',async()=>{offset=Math.max(0,offset-20);await load()},true),next=button('Next',async()=>{offset+=20;await load()},true);prev.disabled=offset===0;next.disabled=rows.length<20;list.append(actions(prev,next))}
  n.append(form([['user_id','User reference','text',null,true],['cycle','Salary cycle (YYYY-MM)','text',null,true]],'Filter',async d=>{filter=Object.fromEntries(Object.entries(d).filter(([,v])=>v));offset=0;await load()}),list);await load();return n
 }
 if(p==='Test pay-ins'){
@@ -379,7 +397,7 @@ if(p==='Test pay-ins'){
    const link=r.receipt_id?el('span','Provider credit linked'):form([['provider_reference','Confirmed provider reference']],'Link verified receipt',async d=>{
     await api('/admin/wallet-ledger/payins/'+r.id+'/receipt','PUT',d);await load();
    });
-   return [r.id,r.user_id,money(r.amount),human(r.status),r.created_at,link];
+   return [r.id,r.user_id,money(r.amount),human(r.status),dateLabel(r.created_at,true),link];
   });
   listing.replaceChildren(el('h2','Your prepared requests'),table(['Request','Customer','Amount','Status','Created','Receipt evidence'],data));
   const previous=button('Previous',async()=>{offset=Math.max(0,offset-20);await load()},true);
@@ -391,9 +409,9 @@ if(p==='Test pay-ins'){
   const query=new URLSearchParams({limit:20,offset:customerOffset,search:customerSearch});
   const all=await api('/admin/wallet-ledger/users?'+query);
   const eligible=all.filter(r=>r.eligible&&r.funding_account_bound);
-  options.replaceChildren(table(['Customer','Availability'],all.map(r=>[r.id,r.eligible&&r.funding_account_bound?'Eligible and bound':r.eligible?'Funding account not bound':'Verification required'])));
-  if(eligible.length)options.append(form([['user_id','Eligible customer','select',eligible.map(r=>[r.id,r.id])],['amount_minor','Test amount (kobo)','number']],'Prepare instructions',async d=>{
-   const body={user_id:d.user_id,amount_minor:amount(d.amount_minor)};
+  options.replaceChildren(table(['Customer','Availability'],all.map(r=>[personName(r),r.eligible&&r.funding_account_bound?'Eligible and bound':r.eligible?'Funding account not bound':'Verification required'])));
+  if(eligible.length)options.append(form([['user_id','Eligible customer','select',eligible.map(r=>[r.id,personName(r)+(r.email?' · '+r.email:'')])],['amount','Test amount (₦)','text']],'Prepare instructions',async d=>{
+   const body={user_id:d.user_id,amount_minor:naira(d.amount)};
    const encoded=JSON.stringify(body);
    if(encoded!==pendingBody){pendingKey=crypto.randomUUID();pendingBody=encoded}
    const r=await api('/admin/wallet-ledger/payins','POST',{...body,request_id:pendingKey});
@@ -405,7 +423,7 @@ if(p==='Test pay-ins'){
   const next=button('Next customers',async()=>{customerOffset+=20;await customers()},true);
   prev.disabled=customerOffset===0;next.disabled=all.length<20;options.append(actions(prev,next));
  }
- n.append(form([['search','Search customer reference','text',null,true]],'Search',async d=>{customerSearch=d.search;customerOffset=0;await customers()}),options,result,listing);
+ n.append(form([['search','Search name, email or customer reference','text',null,true]],'Search',async d=>{customerSearch=d.search;customerOffset=0;await customers()}),options,result,listing);
  await customers();await load();return n;
 }
 const route={Events:'events',Reservations:'reservations',Outbound:'outbound','Mail queue':'mail-queue'}[p];if(route){const r=await api('/admin/wallet-ledger/'+route);const cols=r.length?Object.keys(r[0]):['state'];return card(p,table(cols.map(human),r.map(x=>cols.map(k=>x[k]===null?'—':human(x[k])))))}return card('Unavailable',el('p','This view is not implemented.'))}

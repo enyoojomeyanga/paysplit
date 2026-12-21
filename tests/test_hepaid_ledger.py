@@ -360,7 +360,13 @@ def test_wallet_api_authentication_preview_and_reporting(env):
         assert c.get('/v1/admin/wallet-ledger/users/'+user+'/configuration',headers=admin).status_code==200
         directory=c.get('/v1/admin/wallet-ledger/users',headers=admin)
         assert directory.status_code==200
-        assert any(r['id']==user and r['gross_received_minor']==250000 for r in directory.json())
+        assert any(r['id']==user and r['gross_received_minor']==250000 and
+                   r['first_name']=='Test' and r['last_name']=='User' and
+                   r['email']=='wallet-api@example.com' for r in directory.json())
+        assert len(directory.json())==2  # customer identities only
+        assert [r['id'] for r in c.get('/v1/admin/wallet-ledger/users?search=wallet-api',headers=admin).json()]==[user]
+        assert len(c.get('/v1/admin/wallet-ledger/users?search=tEsT%20uSeR',headers=admin).json())==2
+        assert c.get('/v1/admin/wallet-ledger/users?search=%25',headers=admin).json()==[]
         assert c.get('/v1/admin/wallet-ledger/users',headers=headers).status_code==403
         assert c.get('/v1/admin/wallet-ledger/users/'+user,headers=admin).json()['wallet_balance_minor']==50000
         assert c.get('/v1/wallet-ledger/summary',headers=admin).status_code==403

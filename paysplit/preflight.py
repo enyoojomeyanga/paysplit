@@ -43,7 +43,7 @@ def database_probe(store):
         c.execute('SET TRANSACTION READ ONLY')
         if c.execute('SELECT 1').fetchone()[0]!=1:
             raise RuntimeError()
-        tables=('schema_version','auth_identities','hp_wallet_binding','hepaid_inbox','hp_event_work','hp_mail_queue')
+        tables=('schema_version','auth_identities','hp_wallet_binding','hepaid_inbox','hp_event_work','hp_mail_queue','hp_rule_names')
         if sync_mode()=='reconciliation':
             from .hepaid_reconciliation import TABLES
             tables+=TABLES

@@ -29,14 +29,15 @@ def test_delivery_dedup_and_fee_receipt(env):
     mail=Mock()
     worker=NotificationDelivery(store,mail,clock=lambda:NOW)
     worker.migrate();worker.enqueue();worker.enqueue()
-    assert worker.work_once() and worker.work_once()
+    assert all(worker.work_once() for _ in range(3))
     assert not worker.work_once()
-    assert mail.send_notice.call_count==2
+    assert mail.send_notice.call_count==3
+    assert 'Salary split completed' in [x.args[1] for x in mail.send_notice.call_args_list]
     bodies=[x.args[2] for x in mail.send_notice.call_args_list]
-    assert any('Amount: 100000 kobo. Fee: 2500 kobo.' in body for body in bodies)
-    assert any('Net: 246250 kobo.' in body for body in bodies)
+    assert any('Amount: NGN 1,000.00. Fee: NGN 25.00.' in body for body in bodies)
+    assert any('Net: NGN 2,462.50.' in body for body in bodies)
     with store.connect() as c:
-        assert c.execute("SELECT count(*) FROM hp_mail_queue WHERE state='sent'").fetchone()[0]==2
+        assert c.execute("SELECT count(*) FROM hp_mail_queue WHERE state='sent'").fetchone()[0]==3
     assert not ledger.verify()
 
 def test_ambiguous_smtp_no_resend(env):
@@ -129,3 +130,48 @@ def test_admin_profile_and_password_reauthentication(env):
     settings.change_password(identity,'long fixture password','new fixture password','new fixture password','peer')
     with pytest.raises(AuthError): auth.resolve(session['access_token'])
     assert auth.login('admin@example.com','new fixture password','peer')['role']=='admin'
+
+
+def test_split_pending_notice_and_reversal_suppress_stale_success(env):
+    store,ledger,_=env
+    setup(env)
+    run,aid,ref=prepare(env)
+    worker=NotificationDelivery(store,Mock(),clock=lambda:NOW)
+    worker.migrate();worker.enqueue()
+    with store.connect() as c:
+        assert not c.execute("SELECT 1 FROM hp_mail_queue WHERE event LIKE 'split_%'").fetchone()
+    ledger.outcome(transfer(env,ref,'Succeeded','success-event'),'success-event',USER,aid)
+    worker.enqueue()
+    ledger.outcome(transfer(env,ref,'Reversed','reversal-event'),'reversal-event',USER,aid)
+    worker.enqueue();worker.enqueue()
+    while worker.work_once(): pass
+    with store.connect() as c:
+        events={r['event']:r['state'] for r in c.execute('SELECT event,state FROM hp_mail_queue')}
+    assert events['split_successful']=='suppressed'
+    assert events['split_partial']=='sent'
+    assert events['hp_payout_successful']=='suppressed'
+    assert events['hp_payout_reversed']=='sent'
+    assert not ledger.verify()
+
+
+@pytest.mark.parametrize('with_success',[True,False])
+def test_terminal_insufficient_funds_notice(env,with_success):
+    store,ledger,_=env
+    setup(env)
+    store.add_destination(USER,'goal-big','wallet')
+    store.save_rule(USER,'rule-big','goal-big','fixed',300000,1,True)
+    if with_success:
+        store.add_destination(USER,'goal-small','wallet')
+        store.save_rule(USER,'rule-small','goal-small','fixed',50000,2,True)
+    receipt=ledger.credit(incoming(env),'credit-event',USER)
+    run=ledger.start(USER,receipt,{})
+    assert ledger.report(USER,run)['status']==('partially_completed' if with_success else 'failed')
+    worker=NotificationDelivery(store,Mock(),clock=lambda:NOW)
+    worker.migrate();worker.enqueue();worker.enqueue()
+    while worker.work_once(): pass
+    with store.connect() as c:
+        events={r['event']:r['state'] for r in c.execute('SELECT event,state FROM hp_mail_queue')}
+    assert events['split_insufficient_funds']=='sent'
+    assert events['split_partial' if with_success else 'split_failed']=='sent'
+    assert 'split_successful' not in events
+    assert not ledger.verify()

@@ -7,6 +7,8 @@ from .administration import audit
 CATEGORIES={'wallet':('Savings','Emergency','Rent','Bills','Education','Travel','Investment','Other'),
  'beneficiary':('Family','Personal','Rent','Utilities','Education','Bills','Other')}
 DDL=(
+"""CREATE TABLE IF NOT EXISTS hp_rule_names(
+ destination_id TEXT PRIMARY KEY REFERENCES destinations(id), name TEXT NOT NULL)""",
 """CREATE TABLE IF NOT EXISTS hp_destination_details(
  destination_id TEXT PRIMARY KEY REFERENCES destinations(id),
  name TEXT NOT NULL, category TEXT NOT NULL, target BIGINT,
@@ -113,6 +115,9 @@ class Configuration:
         d['name']=d['name'] or dest
         rule=c.execute('SELECT id,method,value,priority,active FROM rules WHERE destination_id=?',(dest,)).fetchone()
         d['rule']=dict(rule) if rule else None
+        if rule:
+            named=c.execute('SELECT name FROM hp_rule_names WHERE destination_id=?',(dest,)).fetchone()
+            d['rule']['name']=named['name'] if named else ''
         activity=[dict(r) for r in c.execute("""SELECT a.id,r.cycle,a.requested,a.status,i.actual_fee
             FROM hp_allocation a JOIN hp_run r ON r.id=a.run_id LEFT JOIN hp_intent i ON i.allocation_id=a.id
             WHERE r.user_id=? AND a.destination_id=? ORDER BY r.cycle DESC,a.id LIMIT 20""",(user,dest))]

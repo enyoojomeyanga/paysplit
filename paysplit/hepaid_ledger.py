@@ -43,6 +43,11 @@ SCHEMA=(
  event_id TEXT PRIMARY KEY REFERENCES hepaid_inbox(event_id), effect TEXT NOT NULL)""",
 )
 
+def run_status(statuses):
+    if any(s in ('reserved','waiting') for s in statuses): return 'pending'
+    if statuses and all(s=='successful' for s in statuses): return 'successful'
+    return 'partially_completed' if 'successful' in statuses else 'failed'
+
 class WalletLedger:
     def __init__(self,store,*,reconciliation=False):
         self.store=store
@@ -208,6 +213,9 @@ class WalletLedger:
         user=r['user_id']
         rows=c.execute('SELECT a.*,i.actual_fee FROM hp_allocation a LEFT JOIN hp_intent i ON i.allocation_id=a.id WHERE a.run_id=? ORDER BY a.position',(run,)).fetchall()
         if any(a['status']=='reserved' for a in rows): return
+        if not any(a['status']=='waiting' for a in rows):
+            self._notify_run_result(c,user,run)
+            return
         if not self.store._one(c,'SELECT eligible FROM users WHERE id=?',(user,))['eligible']: return
         if not self.reconciliation_ready(c,user): return
         # Reversed principal is restored to salary, not automatically reallocated.
@@ -228,7 +236,19 @@ class WalletLedger:
                 self.store._post(c,'hp-reserve:'+aid,'salary:'+user,'reserved:'+user,amount+cap)
                 status='reserved'
             c.execute('UPDATE hp_allocation SET status=?,available_before=? WHERE id=?',(status,available,aid))
-            if status=='reserved': return
+            if status=='reserved': break
+        self._notify_run_result(c,user,run)
+
+    @staticmethod
+    def _notify_run_result(c,user,run):
+        final=[x['status'] for x in c.execute('SELECT status FROM hp_allocation WHERE run_id=?',(run,))]
+        if not final: return
+        result=run_status(final)
+        if result=='pending': return
+        events=[{'successful':'split_successful','partially_completed':'split_partial','failed':'split_failed'}[result]]
+        if 'skipped_insufficient' in final: events.append('split_insufficient_funds')
+        for event in events:
+            c.execute('INSERT OR IGNORE INTO notifications(user_id,event,reference) VALUES (?,?,?)',(user,event,run))
 
     def bind_intent(self,user,allocation_id,recipient):
         """Persist resolved recipient before dispatch. No provider request."""
@@ -302,7 +322,7 @@ class WalletLedger:
             r=dict(self.store._one(c,'SELECT r.*,s.gross,s.net,s.fee,s.organization_fee FROM hp_run r JOIN hp_credit s ON s.id=r.receipt_id WHERE r.id=? AND r.user_id=?',(run,user)))
             rows=[dict(a) for a in c.execute('SELECT a.*,i.actual_fee,s.rule_id,s.method,s.value,s.priority,s.recorded_at FROM hp_allocation a LEFT JOIN hp_intent i ON i.allocation_id=a.id LEFT JOIN hp_allocation_snapshot s ON s.allocation_id=a.id WHERE run_id=? ORDER BY position',(run,))]
             r['allocations']=rows
-            r['status']='pending' if any(a['status'] in ('reserved','waiting') for a in rows) else 'successful' if all(a['status']=='successful' for a in rows) else 'partially_completed' if any(a['status']=='successful' for a in rows) else 'failed'
+            r['status']=run_status([a['status'] for a in rows])
             r['balances']={a['id']:self.store._balance(c,a['id']) for a in c.execute('SELECT id FROM accounts WHERE user_id=?',(user,))}
             return r
 
