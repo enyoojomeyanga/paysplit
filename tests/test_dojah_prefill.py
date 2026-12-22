@@ -15,13 +15,15 @@ class HostedPrefillTests(unittest.TestCase):
     @patch.dict(os.environ, DOJAH_SANDBOX_SAMPLE_PREFILL='1')
     def test_only_selected_number(self):
         for method, number in [('NIN', '70123456789'), ('BVN', '22222222222')]:
-            body = hosted_request('w', 'u', method, ' JOHN ', 'Musa')
+            body = hosted_request('w', 'u', method, ' JOHN ', 'Musa' if method == 'NIN' else 'Adamu')
             self.assertEqual(body['gov_data'], {method.lower(): number})
             self.assertEqual(body['type'], method.lower() + '_with_selfie')
             self.assertEqual(body['metadata'], {'customer_id': 'u'})
 
     @patch.dict(os.environ, DOJAH_SANDBOX_SAMPLE_PREFILL='1')
     def test_other_names_unchanged(self):
+        for method, wrong in [('NIN', 'Adamu'), ('BVN', 'Musa')]:
+            self.assertNotIn('gov_data', hosted_request('w', 'u', method, 'John', wrong))
         for first, last in [('John', 'Tester'), ('Test', 'Musa')]:
             self.assertNotIn('gov_data', hosted_request('w', 'u', 'NIN', first, last))
 

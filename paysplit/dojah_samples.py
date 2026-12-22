@@ -1,11 +1,12 @@
-"""Read-only Dojah sandbox lookup diagnostics. Never use this as KYC evidence."""
+"""Dojah sandbox samples. --hosted-bvn starts one isolated test session. Never use this as KYC evidence."""
+import argparse
 import json
 import logging
 import os
 import re
 
 # https://docs.dojah.io/api-reference/get-started/sandbox-test-data
-SAMPLES = {'BVN': '22222222222', 'NIN': '70123456789'}
+from .dojah_prefill import SAMPLE_IDS as SAMPLES, SAMPLE_NAMES, matches_sample
 BASE = 'https://sandbox.dojah.io/api/v1/kyc/'
 
 
@@ -20,7 +21,7 @@ def inspect_sample(payload, method):
     if not all(isinstance(x, str) and x.strip() for x in names):
         match = 'MISSING'
     else:
-        match = 'MATCH' if [x.strip().casefold() for x in names] == ['john', 'musa'] else 'DIFFERENT'
+        match = 'MATCH' if matches_sample(method, *names) else 'DIFFERENT'
     value = person.get(method.lower())
     if value is None or value == '':
         kind = 'MISSING'
@@ -32,7 +33,7 @@ def inspect_sample(payload, method):
         kind = 'MASKED'
     else:
         kind = 'OTHER_FORMAT'
-    return {'john_musa': match, 'identifier': kind}
+    return {'sample_name': match, 'identifier': kind}
 
 
 def probe(client):
@@ -46,7 +47,32 @@ def probe(client):
     return report
 
 
+def hosted_bvn(client, extract):
+    """Read only the initial hosted result. No customer, wallet or biometric input."""
+    from uuid import uuid4
+    if os.getenv('DOJAH_SANDBOX_SAMPLE_PREFILL') != '1':
+        return {'status': 'PREFILL_DISABLED'}
+    try:
+        ref, _ = client.initiate('probe-' + uuid4().hex, 'BVN', *SAMPLE_NAMES['BVN'])
+    except Exception:
+        return {'status': 'INITIATION_FAILED'}
+    try:
+        record = client.result(ref)
+        if record.get('reference_id') != ref or record.get('id_type') not in (None, 'BVN'):
+            return {'status': 'UNEXPECTED_RECORD'}
+        person = extract(record, 'BVN')
+        if person is None:
+            return {'status': 'NO_USABLE_INITIAL_RECORD'}
+        return inspect_sample({'entity': person}, 'BVN')
+    except Exception:
+        return {'status': 'INITIAL_RESULT_UNAVAILABLE'}
+
+
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--hosted-bvn', action='store_true',
+                        help='Start one synthetic BVN sandbox session and inspect its initial record')
+    args = parser.parse_args()
     from dotenv import load_dotenv
     from .dojah import DojahSandbox
     logging.getLogger('dotenv.main').disabled = True
@@ -57,8 +83,15 @@ def main():
         client = DojahSandbox.from_env()
     except Exception:
         raise SystemExit('Check local Dojah sandbox settings') from None
-    result = probe(client)
-    print(json.dumps({'lookups_only': result, 'liveness': 'NOT_TESTED',
+    if args.hosted_bvn:
+        from .dojah import government_identity
+        os.environ['DOJAH_SANDBOX_SAMPLE_PREFILL'] = '1'
+        result = {'initial_hosted_bvn': hosted_bvn(client, government_identity)}
+        label = 'hosted_only'
+    else:
+        result = probe(client)
+        label = 'lookups_only'
+    print(json.dumps({label: result, 'liveness': 'NOT_TESTED',
                       'wallet': 'NOT_TESTED'}, indent=2))
     return int(any('status' in row for row in result.values()))
 

@@ -15,6 +15,7 @@ from pathlib import Path
 from .auth import allowed_emails_from_env
 from .hepaid_sync import sync_mode,polling_settings
 from .dojah import DojahSandbox, KYCProviderError
+from .dojah_prefill import SAMPLE_NAMES
 from .direct_kyc import DirectSandbox, TEST_IDS
 from .domain import DomainError
 from .hepaid_http import HePaidHTTP, HePaidError
@@ -140,7 +141,7 @@ def report(*,database=False,smtp=False,hepaid=False,dojah_direct=None):
             try:
                 direct=DirectSandbox.from_env(DojahSandbox.from_env(),probe=bool(dojah_direct))
                 if dojah_direct:
-                    if direct.verify(dojah_direct,TEST_IDS[dojah_direct],'John','Musa') is not True:
+                    if direct.verify(dojah_direct,TEST_IDS[dojah_direct],*SAMPLE_NAMES[dojah_direct]) is not True:
                         raise DomainError('DIRECT_KYC_NOT_APPROVED')
                     result['dojah_direct']={'status':'SANDBOX_BIOMETRIC_CHECKS_PASSED','method':dojah_direct}
                 else:

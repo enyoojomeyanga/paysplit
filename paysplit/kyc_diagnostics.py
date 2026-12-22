@@ -1,5 +1,6 @@
 """Read-only sandbox KYC diagnostics. Never print identity data or secrets."""
 import re
+from .dojah_prefill import matches_sample, SAMPLE_IDS
 
 from .dojah import evaluate, government_identity
 from .direct_kyc import PREFIX
@@ -27,7 +28,8 @@ def inspect_verification(store,provider,email):
         'name_match':bool(person and all(person[k].strip().casefold()==row[k].strip().casefold()
                                            for k in ('first_name','last_name'))),
         'matches_documented_sample_name':bool(person and
-            (person['first_name'].strip().casefold(),person['last_name'].strip().casefold())==('john','musa')),
+            matches_sample(row['method'], person['first_name'], person['last_name'])),
+        'matches_test_identifier':bool(number and number == SAMPLE_IDS.get(row['method'])),
         'verified_identifier':('unavailable' if number is None or number=='' else
             'full_11_digits' if isinstance(number,str) and re.fullmatch(r'[0-9]{11}',number) else 'masked_or_invalid'),
     }
