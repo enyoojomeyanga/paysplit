@@ -194,6 +194,20 @@ function cashGraph(rows){
  return svg
 }
 async function namesById(){const [w,b]=await Promise.all(['wallet','beneficiary'].map(k=>api('/wallet-ledger/destinations?kind='+k)));return Object.fromEntries([...w,...b].map(d=>[d.id,d.name]))}
+function splitReport(run,names){
+ const rows=run.allocations;
+ const total=kind=>rows.filter(a=>a.kind===kind&&a.status==='successful').reduce((sum,a)=>sum+a.requested,0);
+ const recorded=rows.find(a=>a.recorded_at)?.recorded_at;
+ const reasons={skipped_zero:'Skipped · zero amount',skipped_insufficient:'Skipped · insufficient funds',skipped_fee_unapproved:'Skipped · fee cap missing',reserved:'Pending · reserved',waiting:'Pending · waiting'};
+ return card('Split result · '+run.cycle,
+  el('p','Status: '+human(run.status)+' · '+(recorded?dateLabel(recorded,true):'Date not recorded')),
+  el('p','Gross salary: '+money(run.gross)+' · Net salary: '+money(run.net)),
+  el('p','Allocated to wallets: '+money(total('wallet'))+' · Transferred to beneficiaries: '+money(total('beneficiary'))),
+  table(['Priority','Rule','Destination','Requested','Actual principal','Status'],rows.map(a=>[
+   a.priority??'Not recorded',a.rule_id??'Not recorded',names[a.destination_id]||a.destination_id,
+   money(a.requested),a.status==='successful'?money(a.requested):money(0),reasons[a.status]||human(a.status)
+  ])),el('small','Destination names are current. Only successful allocations count toward totals.'));
+}
 async function render(p){
 if(!identity)return renderAuth(p);
 if(p==='Overview'){
@@ -214,7 +228,7 @@ if(p==='Overview'){
   const r=await api('/onboarding/salary-account');const detail=card('Salary funding account',table(['Bank','Account name','Account number'],r.accounts.map(a=>[a.bankName,a.accountName,a.accountNumber])));available.append(detail);
  },true));else available.append(button('Configure account ›',()=>show('Onboarding'),true));
  const allocated=moneySafe(d.wallet_allocated_minor)+moneySafe(d.beneficiary_settled_minor);
- grid.append(available,card('Split allocation',el('div',money(allocated),{class:'metric'}),el('small','Successful allocations · all history')),card('Savings balance',el('div',money(d.wallet_balance_minor),{class:'metric'}),el('small','Total in wallets')),card('Expected next split run',el('div',dateLabel(prefs.next_expected_split_date),{class:'metric'}),el('small','Estimate only · confirmed salary required'),button('Manage salary date ›',()=>show('Settings'),true)));n.append(grid);
+ grid.append(available,card('Split allocation',el('div',money(allocated),{class:'metric'}),el('small','Successful allocations · all history')),card('Savings balance',el('div',money(d.wallet_balance_minor),{class:'metric'}),el('small','Total in wallets')),card('Expected next split run',el('small','Expected salary: '+dateLabel(prefs.next_expected_salary_date)),el('div',dateLabel(prefs.next_expected_split_date),{class:'metric'}),el('small','Estimate only · confirmed salary required'),button('Manage salary date ›',()=>show('Settings'),true)));n.append(grid);
  const left=el('div',null,{class:'dashboard-column'}),right=el('div',null,{class:'dashboard-column'}),lower=el('div',null,{class:'dashboard-lower'});
  const legend=el('div',null,{class:'chart-legend'});legend.append(el('span','Net salary received',{class:'legend-item'}),el('span','Successful allocations',{class:'legend-item out'}));
  const cash=panel('Salary allocation & split cash flow',null,el('div',money(d.gross_received_minor),{class:'metric'}),el('small','Gross salary received · all history'),legend,cashGraph(rows),el('small','Chart uses up to 100 most recent recorded transactions.'));cash.classList.add('cash-panel');
@@ -286,7 +300,8 @@ if(p==='Split rules'){
  const [wallets,beneficiaries,rs]=await Promise.all([api('/wallet-ledger/destinations?kind=wallet'),api('/wallet-ledger/destinations?kind=beneficiary'),api('/rules')]);
  const ds=[...wallets,...beneficiaries];
  if(requestedDestination&&!ds.some(x=>x.id===requestedDestination))ds.push(await api('/wallet-ledger/destinations/'+requestedDestination));
- const n=card('Allocation rules',el('p','Review rule changes before saving. Changing a rule disables automatic consent until you authorize the updated set.'));
+ const prefs=await api('/wallet-ledger/preferences');
+ const n=card('Allocation rules',el('p','Next expected split: '+dateLabel(prefs.next_expected_split_date)+' · Requires confirmed salary.'),el('p','Review rule changes before saving. Changing a rule disables automatic consent until you authorize the updated set.'));
  const list=el('div',null),editor=el('div',null);
  function edit(initial={}){
   editor.replaceChildren();
@@ -301,7 +316,7 @@ if(p==='Split rules'){
    const proposed={name,method:d.method,value,priority:amount(d.priority),active:d.active==='true'};
    const path='/wallet-ledger/destinations/'+d.destination+'/rule';
    const r=await api(path+'/review','POST',proposed);
-   review.replaceChildren(card('Confirm rule details',el('p','Rule: '+r.name),el('p','Destination: '+r.destination_name),el('p','Allocation: '+(proposed.method==='fixed'?money(proposed.value):(proposed.value/100)+'% of original gross salary')),el('p','Priority: '+proposed.priority),el('p','State: '+(proposed.active?'Active':'Inactive')),el('p',r.changes_automatic_consent?'Automatic allocation consent will be disabled.':'No material rule change.'),actions(button('Confirm rule change',async()=>{await api(path+'/reviewed','PUT',{...proposed,revision:r.revision});show(p)}),button('Cancel review',()=>review.replaceChildren(),true))));
+   review.replaceChildren(card('Confirm rule details',el('p','Rule: '+r.name),el('p','Destination: '+r.destination_name),el('p','Category: '+(ds.find(x=>x.id===d.destination)?.category||'Uncategorized')),el('p','Allocation: '+(proposed.method==='fixed'?money(proposed.value):(proposed.value/100)+'% of original gross salary')),el('p','Priority: '+proposed.priority),el('p','State: '+(proposed.active?'Active':'Inactive')),el('p',r.changes_automatic_consent?'Automatic allocation consent will be disabled.':'No material rule change.'),actions(button('Confirm rule change',async()=>{await api(path+'/reviewed','PUT',{...proposed,revision:r.revision});show(p)}),button('Cancel review',()=>review.replaceChildren(),true))));
   });
   controls.querySelector('[name=name]').maxLength=80;
   controls.querySelector('[name=destination]').addEventListener('change',e=>edit({destination_id:e.target.value}));
@@ -318,7 +333,78 @@ if(p==='Split rules'){
  if(ds.length){n.append(card('Create or edit a rule',editor));edit(requestedDestination?{destination_id:requestedDestination}:{})}else n.append(el('p','Create a wallet or beneficiary first.'));
  return n;
 }
-if(p==='Run now'){const [receipts,rules,policy]=await Promise.all([api('/wallet-ledger/receipts'),api('/rules'),api('/wallet-ledger/automation')]);const destinations=await api('/destinations');const destinationNames=await namesById();const beneficiaries=rules.filter(r=>r.active&&destinations.some(d=>d.id===r.destination_id&&d.kind==='beneficiary'));const caps=beneficiaries.map(r=>['cap_'+r.destination_id,'Maximum fee (₦) · '+(destinationNames[r.destination_id]||'Beneficiary'),'text']);function capValues(d){return Object.fromEntries(beneficiaries.map(r=>[r.destination_id,naira(d['cap_'+r.destination_id])]))}const n=card('Automatic allocation',el('p',policy.enabled?'Enabled':'Disabled'),form(caps,'Authorize current rules',async d=>{await api('/wallet-ledger/automation','PUT',{fee_caps:capValues(d)});show(p)}),button('Disable automatic allocation',async()=>{await api('/wallet-ledger/automation','DELETE');show(p)},true));if(receipts.length)n.append(card('Manual run',form([['receipt_id','Confirmed salary','select',receipts.map(r=>[r.id,r.cycle+' · '+money(r.gross_minor)])],...caps],'Preview allocation',async d=>{const body={receipt_id:d.receipt_id,fee_caps:capValues(d)};const preview=await api('/wallet-ledger/preview','POST',body);n.append(card('Review before confirmation',el('p','Remaining after planned allocations: '+money(preview.remaining_minor)),table(['Destination','Requested','Fee cap','Status'],preview.rows.map(x=>[destinationNames[x.destination_id]||x.destination_id,money(x.requested_minor),money(x.fee_cap_minor),human(x.status)])),button('Confirm this allocation',async()=>{const run=await api('/wallet-ledger/runs','POST',{...body,revision:preview.revision});say('Run recorded: '+human(run.status));show('Transactions')})))})));else n.append(el('p','No confirmed salary receipts yet.'));return n}
+if(p==='Run now'){
+ const [receipts,rules,policy,destinations,destinationNames]=await Promise.all([
+  api('/wallet-ledger/receipts'),api('/rules'),api('/wallet-ledger/automation'),api('/destinations'),namesById()
+ ]);
+ const beneficiaries=rules.filter(r=>r.active&&destinations.some(d=>d.id===r.destination_id&&d.kind==='beneficiary'));
+ const caps=beneficiaries.map(r=>['cap_'+r.destination_id,'Maximum fee (₦) · '+(destinationNames[r.destination_id]||'Beneficiary'),'text']);
+ function capValues(d){return Object.fromEntries(beneficiaries.map(r=>[r.destination_id,naira(d['cap_'+r.destination_id])]))}
+ const n=card('Automatic allocation',el('p',policy.enabled?'Enabled':'Disabled'),
+  form(caps,'Authorize current rules',async d=>{await api('/wallet-ledger/automation','PUT',{fee_caps:capValues(d)});show(p)}),
+  button('Disable automatic allocation',async()=>{await api('/wallet-ledger/automation','DELETE');show(p)},true));
+ const history=card('Split history'),historyList=el('div',null),detail=el('div',null,{'aria-live':'polite'});
+ history.append(historyList,detail);
+ let historyVersion=0;
+ async function loadHistory(offset=0){
+  const version=++historyVersion;
+  const rows=await api('/wallet-ledger/runs?limit=11&offset='+offset);
+  if(version!==historyVersion)return;
+  detail.replaceChildren();
+  const pager=actions();
+  if(offset)pager.append(button('Previous splits',()=>loadHistory(offset-10),true));
+  if(rows.length>10)pager.append(button('Next splits',()=>loadHistory(offset+10),true));
+  historyList.replaceChildren(table(['Pay cycle','Details'],rows.slice(0,10).map(row=>[
+   row.cycle,button('View split '+row.cycle,async()=>{
+    const request=++historyVersion;
+    const report=await api('/wallet-ledger/runs/'+encodeURIComponent(row.id));
+    if(request===historyVersion)detail.replaceChildren(splitReport(report,destinationNames));
+   },true)
+  ])),pager);
+ }
+ if(receipts.length){
+  const review=el('div',null,{'aria-live':'polite'}),manual=card('Manual run');
+  let revision=0;
+  function invalidate(){revision++;review.replaceChildren()}
+  const controls=form([['receipt_id','Confirmed salary','select',receipts.map(r=>[r.id,r.cycle+' · '+money(r.gross_minor)])],...caps],
+   'Preview allocation',async d=>{
+    invalidate();
+    const current=revision,version=generation;
+    const body={receipt_id:d.receipt_id,fee_caps:capValues(d)};
+    const preview=await api('/wallet-ledger/preview','POST',body);
+    if(current!==revision||generation!==version)return;
+    const receipt=receipts.find(r=>r.id===body.receipt_id);
+    const confirm=button('Confirm this allocation',async()=>{
+     if(current!==revision||generation!==version)return;
+     invalidate();
+     const fields=[...controls.elements];
+     fields.forEach(x=>x.disabled=true);
+     let run;
+     try{
+      run=await api('/wallet-ledger/runs','POST',{...body,revision:preview.revision});
+     }catch(error){
+      fields.forEach(x=>x.disabled=false);
+      if(version===generation)review.replaceChildren(el('p','Check split history before retrying. A new preview is required.'),button('Refresh split history',()=>loadHistory(),true));
+      throw error;
+     }
+     if(version!==generation)return;
+     manual.replaceChildren(splitReport(run,destinationNames),actions(button('View transactions',()=>show('Transactions')),button('Return to Run now',()=>show(p),true)));
+     try{await loadHistory()}catch{if(version===generation)say('Split recorded. Reopen Run now to refresh history.',true)}
+    });
+    review.replaceChildren(card('Review before confirmation',
+     el('p','Pay cycle: '+receipt.cycle+' · Gross salary: '+money(preview.gross_minor)),
+     el('p','Available: '+money(preview.available_minor)+' · Remaining after planned allocations: '+money(preview.remaining_minor)),
+     table(['Destination','Requested','Fee cap','Status'],preview.rows.map(x=>[destinationNames[x.destination_id]||x.destination_id,money(x.requested_minor),money(x.fee_cap_minor),human(x.status)])),
+     actions(confirm,button('Cancel preview',invalidate,true))));
+   });
+  controls.addEventListener('input',invalidate);
+  controls.addEventListener('change',invalidate);
+  manual.append(controls,review);n.append(manual);
+ }else n.append(el('p','No confirmed salary receipts yet.'));
+ n.append(history);
+ try{await loadHistory()}catch{historyList.replaceChildren(el('p','Split history unavailable.'),button('Retry history',()=>loadHistory(),true))}
+ return n
+}
 if(p==='Transactions'){
  const n=card('Transaction history',el('p','Times are displayed in WAT. Date filters use UTC recording dates. Pending and reversed activity remains visible.'));
  const result=el('div',null);let filters={},offset=0;
