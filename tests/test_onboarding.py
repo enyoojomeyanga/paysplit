@@ -107,16 +107,28 @@ def test_kyc_diagnostic_read_only_and_private(env):
     check=inspect_verification(s,client,'KYC@example.com')
     assert check=={'saved_status':'in_progress','provider_evaluation':'approved',
                    'identity_record_available':True,'name_match':True,
-                   'matches_documented_sample_name':True,'verified_identifier':'unavailable'}
+                   'matches_documented_sample_name':True,'matches_test_identifier':False,
+                   'verified_identifier':'unavailable'}
     assert k.status(user)['status']=='in_progress'
     assert not k.status(user)['eligible']
     person['nin']='00000000000'
     check=inspect_verification(s,client,'kyc@example.com')
     assert check['verified_identifier']=='full_11_digits'
+    assert check['matches_test_identifier'] is False
     assert '00000000000' not in json.dumps(check)
     assert 'John' not in json.dumps(check)
     person['nin']='0*****00000'
-    assert inspect_verification(s,client,'kyc@example.com')['verified_identifier']=='masked_or_invalid'
+    check=inspect_verification(s,client,'kyc@example.com')
+    assert check['verified_identifier']=='masked_or_invalid'
+    assert check['matches_test_identifier'] is False
+    assert person['nin'] not in json.dumps(check)
+    person['nin']='70123456789'
+    check=inspect_verification(s,client,'kyc@example.com')
+    assert check['matches_test_identifier'] is True
+    assert check['verified_identifier']=='full_11_digits'
+    assert person['nin'] not in json.dumps(check)
+    assert k.status(user)['status']=='in_progress'
+    assert not k.status(user)['eligible']
 
 @pytest.mark.parametrize('method',['BVN','NIN'])
 def test_verified_flow(env,method):
