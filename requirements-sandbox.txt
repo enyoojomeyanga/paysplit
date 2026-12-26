@@ -2,3 +2,4 @@
 -r requirements-auth.txt
 -r requirements-postgres.txt
 python-dotenv>=1.0,<2
+Pillow>=10,<13
