@@ -1,6 +1,8 @@
 # Nigerian KYC and salary-account provisioning candidate
 
-Provider choice: Dojah EasyOnboard. Its official documentation describes free sandbox testing with synthetic data and hosted government identity and liveness flows. Smile ID requires funded wallet and business KYC for NIN/BVN access in sandbox, making it less suitable for the free-only assessment. No accounts have been created or paid services activated.
+**Assessment provider decision (28 December 2026): Dojah only.** Dojah EasyOnboard is the primary and only active KYC provider for the current submission. Use its sandbox hosted identity and liveness flow first. The optional direct Dojah sandbox route remains an isolated test-only contingency, not the default onboarding experience. Prembly is deferred and must not be introduced into the assessment build. Smile ID is a fallback candidate only if Dojah cannot complete the required sandbox demonstration after its credentials, widget configuration, test identity and provider response contract have been checked. A friend's successful setup is a useful lead, not proof that PaySplit can activate Smile ID without its own account setup and provider access. No provider account or paid service is activated by this code change.
+
+The goal is a repeatable, honest demonstration of the PRD workflow to testers, not public production readiness. Use provider-authorized synthetic sandbox identities only. Never enter a real BVN/NIN or upload a real person's face for this assessment. A sandbox pass is not real-world identity verification.
 
 Sources:
 - https://docs.dojah.io/api-reference/get-started/authentication

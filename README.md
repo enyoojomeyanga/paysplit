@@ -45,6 +45,7 @@ Processes signed inbox events using real test verification, schedules consented 
 - [Payment architecture](docs/HEPAID_LEDGER.md)
 - [Outbound restrictions](docs/HEPAID_OUTBOUND.md)
 - [KYC onboarding](docs/KYC_ONBOARDING.md)
+- [Dojah assessment runbook](docs/DOJAH_ASSESSMENT_RUNBOOK.md)
 - [Frontend](docs/WEB_INTERFACE.md)
 - [Reporting](docs/WALLET_REPORTING.md)
 - [Notifications and guided pay-ins](docs/NOTIFICATIONS_OPERATIONS.md)
