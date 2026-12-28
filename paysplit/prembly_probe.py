@@ -7,7 +7,6 @@ import os
 import re
 import sys
 
-from dotenv import load_dotenv
 from PIL import Image
 
 CHECKS = {
@@ -90,6 +89,8 @@ def probe(key):
 
 
 def main():
+    from dotenv import load_dotenv
+
     load_dotenv('.env', interpolate=False)
     report = probe(os.getenv('PREMBLY_SANDBOX_SECRET_KEY'))
     print(json.dumps(report, indent=2))
